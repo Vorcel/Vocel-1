@@ -29,7 +29,8 @@ from datetime import datetime, timezone, timedelta
 import bcrypt
 import jwt
 from bson import ObjectId
-from fastapi import APIRouter, HTTPException, Request, Depends
+from fastapi import APIRouter, HTTPException, Request, Depends, Response
+from protections import production_mode, session_cookie
 from pydantic import BaseModel, Field
 from starlette.requests import HTTPConnection
 
@@ -89,12 +90,20 @@ def validate_password(value: str) -> str:
     return value
 
 
+SESSION_DURATION = timedelta(days=7)
+
+
+def set_session(response: Response, token: str):
+    response.set_cookie(session_cookie(), token, max_age=int(SESSION_DURATION.total_seconds()) if token else 0,
+                        httponly=True, secure=production_mode(), samesite="strict", path="/")
+
+
 def create_access_token(user_id: str, email: Optional[str] = None, token_version: int = 0) -> str:
     payload = {
         "sub": user_id,
         "tv": int(token_version or 0),
         "jti": uuid.uuid4().hex,
-        "exp": datetime.now(timezone.utc) + timedelta(days=7),
+        "exp": datetime.now(timezone.utc) + SESSION_DURATION,
         "type": "access",
     }
     if email:
@@ -202,8 +211,7 @@ async def _principal(payload: dict) -> dict:
 
 
 async def principal_from_token(token: Optional[str]) -> Optional[dict]:
-    """Para rotas que recebem o token fora do header (download por ?auth=, WebSocket).
-    Mesmas validações do get_current_user; None se inválido."""
+    """Valida a sessão do WebSocket com as mesmas regras da API."""
     payload = _decode(token)
     if not payload:
         return None
@@ -224,7 +232,7 @@ async def get_current_user(request: HTTPConnection) -> dict:
     if cached is not None:
         return cached
     auth_header = request.headers.get("Authorization", "")
-    token = auth_header[7:] if auth_header.startswith("Bearer ") else request.cookies.get("access_token")
+    token = auth_header[7:] if auth_header.startswith("Bearer ") else request.cookies.get(session_cookie())
     if not token:
         raise HTTPException(status_code=401, detail="Não autenticado")
     try:
@@ -330,7 +338,7 @@ INVALID = "Login ou senha inválidos."
 
 
 @auth_router.post("/login")
-async def login(body: LoginInput, request: Request):
+async def login(body: LoginInput, request: Request, response: Response):
     ident = normalize_login(body.login or body.email or "")
     ip = _client_ip(request)
     if not ident or not body.password:
@@ -361,7 +369,8 @@ async def login(body: LoginInput, request: Request):
     if not principal["is_owner"]:
         await audit(principal, "login_realizado", entity_id=principal["actor_id"],
                     entity_label=principal["actor_name"], metadata={"login": principal["actor_login"]})
-    return {"token": token, "user": _me(principal)}
+    set_session(response, token)
+    return {"user": _me(principal)}
 
 
 def _me(principal: dict) -> dict:
@@ -400,7 +409,7 @@ async def update_profile(body: UpdateProfileInput, current=Depends(get_current_u
 
 
 @auth_router.post("/change-password")
-async def change_password(body: ChangePasswordInput, current=Depends(get_current_user)):
+async def change_password(body: ChangePasswordInput, response: Response, current=Depends(get_current_user)):
     user = await db.users.find_one({"_id": ObjectId(current["actor_id"])})
     if not user or not verify_password(body.current_password, user["password_hash"]):
         raise HTTPException(status_code=400, detail="Senha atual incorreta")
@@ -417,16 +426,18 @@ async def change_password(body: ChangePasswordInput, current=Depends(get_current
     if not current["is_owner"]:
         await audit(current, "senha_alterada_pelo_usuario", entity_id=current["actor_id"],
                     entity_label=current["actor_name"])
-    return {"message": "Senha alterada com sucesso", "token": token}
+    set_session(response, token)
+    return {"message": "Senha alterada com sucesso"}
 
 
 @auth_router.post("/logout")
-async def logout(request: Request, current=Depends(get_current_user)):
+async def logout(request: Request, response: Response, current=Depends(get_current_user)):
     await db.revoked_sessions.update_one(
         {"_id": request.state.session_id},
         {"$set": {"expires_at": datetime.fromtimestamp(request.state.session_exp, timezone.utc)}},
         upsert=True,
     )
+    set_session(response, "")
     return {"message": "Logout efetuado"}
 
 

@@ -43,6 +43,7 @@ from pydantic import BaseModel, Field
 from pymongo import ReturnDocument
 
 from auth import get_current_user, principal_from_token
+from protections import session_cookie
 from permissions import has
 from db import db, now_iso
 from realtime import hub
@@ -455,22 +456,14 @@ async def save_remessa_summary(bid_id: str, remessa_id: str, body: SummaryInput,
 
 
 # ---------------------------------------------------------------- WebSocket
-AUTH_TIMEOUT = 10
+SESSION_CHECK_SECONDS = 30
 
 
 async def _ws_session(ws: WebSocket, bid_id: str, remessa_id: Optional[str] = None):
-    """Canal de sincronização de UMA planilha. O navegador não envia header
-    Authorization no WebSocket, então a 1ª mensagem deve ser
-    `{"type": "auth", "token": "<jwt>"}` (mesmo JWT da API). O dono vem do token
-    validado no servidor — nunca de um owner_id enviado pelo cliente — e a sala só é
-    aberta se a licitação (e a remessa, quando houver) pertencer a esse usuário."""
+    """A origem já foi validada pelo middleware. A sala pertence à conta autenticada."""
+    token = ws.cookies.get(session_cookie())
     await ws.accept()
-    try:
-        msg = await asyncio.wait_for(ws.receive_json(), AUTH_TIMEOUT)
-    except Exception:
-        await ws.close(code=4401)
-        return
-    current = await principal_from_token(msg.get("token") if isinstance(msg, dict) and msg.get("type") == "auth" else None)
+    current = await principal_from_token(token)
     if not current:
         await ws.close(code=4401)
         return
@@ -487,8 +480,19 @@ async def _ws_session(ws: WebSocket, bid_id: str, remessa_id: Optional[str] = No
     try:
         cur = await scope.coll.find_one(scope.flt, {"revision": 1})
         await ws.send_json({"type": "ready", "revision": (cur or {}).get("revision", 0)})
+        clock = asyncio.get_running_loop().time
+        check_at = clock() + SESSION_CHECK_SECONDS
         while True:
-            data = await ws.receive_json()
+            if clock() >= check_at:
+                current = await principal_from_token(token)
+                if not current or current["id"] != owner or not has(current, "orcamento.view"):
+                    await ws.close(code=4401)
+                    return
+                check_at = clock() + SESSION_CHECK_SECONDS
+            try:
+                data = await asyncio.wait_for(ws.receive_json(), timeout=max(0.01, check_at - clock()))
+            except asyncio.TimeoutError:
+                continue
             if isinstance(data, dict) and data.get("type") == "ping":
                 await ws.send_json({"type": "pong"})
     except WebSocketDisconnect:

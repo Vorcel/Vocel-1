@@ -316,7 +316,6 @@ def cadastro_key(kind: str, action: str) -> str:
 # ============================================================== tabela de rotas
 PUBLIC = "public"         # sem autenticação (login, callback OAuth)
 AUTHED = "authed"         # qualquer membro ativo da conta
-SELF_CHECK = "self"       # handler autentica pelo token da URL e checa a permissão
 OWNER_ONLY = "owner"      # exclusivo do usuário principal
 
 Rule = Union[str, Tuple[str, ...], Callable[[dict, Request], Awaitable[None]]]
@@ -585,7 +584,7 @@ RULES: Dict[Tuple[str, str], Rule] = {
     ("POST", "/api/users/{user_id}/revoke-sessions"): OWNER_ONLY,
     # ---------------- arquivos (R2)
     ("POST", "/api/upload"): _upload,
-    ("GET", "/api/files/{file_id}"): SELF_CHECK,
+    ("GET", "/api/files/{file_id}"): AUTHED,
     # ---------------- listas / empresa / preferências / rascunho
     ("GET", "/api/lists"): AUTHED,
     ("POST", "/api/lists/{list_type}"): "config.lists.edit",
@@ -618,8 +617,8 @@ RULES: Dict[Tuple[str, str], Rule] = {
     ("DELETE", "/api/bids/{bid_id}/proposta"): "propostas.delete",
     ("POST", "/api/bids/{bid_id}/proposta/sync"): "propostas.edit",
     ("GET", "/api/bids/{bid_id}/proposta/status"): "propostas.view",
-    ("GET", "/api/bids/{bid_id}/proposta/preview.pdf"): SELF_CHECK,
-    ("GET", "/api/bids/{bid_id}/proposta/download"): SELF_CHECK,
+    ("GET", "/api/bids/{bid_id}/proposta/preview.pdf"): "propostas.view",
+    ("GET", "/api/bids/{bid_id}/proposta/download"): "propostas.view",
     # ---------------- orçamento (original e por remessa)
     ("GET", "/api/bids/{bid_id}/budget"): "orcamento.view",
     ("PATCH", "/api/bids/{bid_id}/budget/rows/{row_id}"): "orcamento.edit",
@@ -731,7 +730,7 @@ async def enforce(request: HTTPConnection) -> None:
     route = request.scope.get("route")
     path = getattr(route, "path", None)
     rule = RULES.get((request.method, path)) if path else None
-    if rule in (PUBLIC, SELF_CHECK):
+    if rule == PUBLIC:
         return
     from auth import get_current_user
     current = await get_current_user(request)

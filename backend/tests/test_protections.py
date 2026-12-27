@@ -1,4 +1,5 @@
 """Contratos locais. Não iniciar o lifespan nem carregar .env ou serviços externos."""
+from http.cookies import SimpleCookie
 import logging
 import os
 import sys
@@ -12,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import jwt
 from bson import ObjectId
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 with patch.dict(os.environ, {
@@ -58,7 +59,7 @@ class Controls(unittest.IsolatedAsyncioTestCase):
             self.assertIn("strict-transport-security", result.headers)
             result = await client.get("/sample?number=1", headers={"Origin": "https://other.example"})
             self.assertNotIn("access-control-allow-origin", result.headers)
-            client.cookies.set("access_token", "mock")
+            client.cookies.set(auth.session_cookie(), "mock")
             blocked = await client.post("/sample", headers={"Origin": "https://other.example"})
             self.assertEqual(blocked.status_code, 403)
             with self.assertLogs("protections") as logs:
@@ -156,10 +157,12 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         users.find_one.return_value = {"_id": ObjectId(actor), "password_hash": "mock"}
         users.find_one_and_update.return_value = {"token_version": 3}
         with patch.object(auth, "db", SimpleNamespace(users=users)), patch.object(auth, "verify_password", return_value=True), patch.object(auth, "hash_password", return_value="mock2"):
+            cookies = Response()
             response = await auth.change_password(SimpleNamespace(current_password="mock", new_password="test-only-offline"),
-                                                  {"actor_id": actor, "is_owner": True})
+                                                  cookies, {"actor_id": actor, "is_owner": True})
             self.assertEqual(users.find_one_and_update.await_args.args[1]["$inc"], {"token_version": 1})
-            self.assertEqual(auth._decode(response["token"])["tv"], 3)
+            self.assertNotIn("token", response)
+            self.assertEqual(auth._decode(SimpleCookie(cookies.headers["set-cookie"])[auth.session_cookie()].value)["tv"], 3)
             users.find_one.return_value = {"token_version": 3}
             self.assertIsNone(await auth.principal_from_token(auth.create_access_token(actor, token_version=2)))
             claims = {"sub": actor, "type": "access"}
@@ -170,6 +173,9 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"FRONTEND_URL": WEB}):
             configure_http(app)
         app.include_router(auth.auth_router)
+        import propostas
+        app.include_router(storage.files_router)
+        app.include_router(propostas.propostas_router)
         users, revoked = AsyncMock(), AsyncMock()
         users.find_one.return_value = {"_id": ObjectId(), "name": "Teste", "password_hash": "simulado"}
         ids = set()
@@ -177,23 +183,45 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         revoked.update_one.side_effect = lambda q, update, upsert: ids.add(q["_id"])
         with patch.object(auth, "db", SimpleNamespace(users=users, revoked_sessions=revoked)), patch.object(
                 auth, "verify_password", return_value=True):
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=API,
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://api.vorcel.com.br",
                                          headers={"Origin": WEB}) as client:
                 async def login():
                     result = await client.post("/api/auth/login", json={"login": "mock", "password": "simulado"})
                     self.assertEqual(result.status_code, 200)
                     self.assertEqual(result.headers["access-control-allow-origin"], WEB)
-                    return result.json()["token"]
+                    self.assertNotIn("token", result.json())
+                    raw = result.headers["set-cookie"].lower()
+                    for flag in ("httponly", "secure", "samesite=strict", "path=/"):
+                        self.assertIn(flag, raw)
+                    self.assertNotIn("domain=", raw)
+                    return client.cookies["__Host-vorcel"]
 
-                first, other = await login(), await login()
+                other, first = await login(), await login()
                 self.assertNotEqual(first, other)
-                client.headers["Authorization"] = "Bearer " + first
                 self.assertEqual((await client.get("/api/auth/me")).status_code, 200)
                 self.assertEqual((await client.post("/api/auth/logout")).status_code, 200)
                 self.assertEqual((await client.get("/api/auth/me")).status_code, 401)
+                self.assertNotIn(auth.session_cookie(), client.cookies)
+                for path in ("files/test", "bids/test/proposta/preview.pdf", "bids/test/proposta/download"):
+                    result = await client.get("/api/" + path, params={"auth": other})
+                    self.assertEqual(result.status_code, 401)
                 self.assertIsNone(await auth.principal_from_token(first))
                 self.assertIsNotNone(await auth.principal_from_token(other))
                 self.assertNotIn(first, str(revoked.update_one.await_args))
+
+    async def test_session_origins(self):
+        app = FastAPI()
+        configure_http(app)
+        app.include_router(auth.auth_router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=API) as client:
+            for headers in ({}, {"Origin": "https://other.example"}):
+                result = await client.post("/api/auth/login", headers=headers, json={})
+                self.assertEqual(result.status_code, 403)
+                self.assertNotIn("set-cookie", result.headers)
+        send = AsyncMock()
+        await app({"type": "websocket", "headers": [(b"origin", b"https://other.example")]},
+                  AsyncMock(), send)
+        send.assert_awaited_once_with({"type": "websocket.close", "code": 4403})
 
     async def test_production_origin(self):
         with patch.dict(os.environ, {"RENDER": "true", "APP_ENV": "", "FRONTEND_URL": WEB}):
@@ -223,13 +251,12 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         async def connect(token):
             receive = AsyncMock(side_effect=[
                 {"type": "websocket.connect"},
-                {"type": "websocket.receive", "text": json.dumps({"type": "auth", "token": token})},
                 {"type": "websocket.receive", "text": '{"type":"ping"}'},
                 {"type": "websocket.disconnect", "code": 1000},
             ])
             send = AsyncMock()
             ws = WebSocket({"type": "websocket", "scheme": "wss", "path": "/api/ws/budget/mock",
-                            "headers": [(b"origin", WEB.encode())]}, receive, send)
+                            "headers": [(b"origin", WEB.encode()), (b"cookie", (auth.session_cookie() + "=" + token).encode())]}, receive, send)
             await budget_sync._ws_session(ws, "mock")
             return [call.args[0] for call in send.await_args_list]
 
@@ -241,6 +268,12 @@ class Controls(unittest.IsolatedAsyncioTestCase):
             events = await connect(auth.create_access_token(actor))
             self.assertEqual(json.loads(events[1]["text"]), {"type": "ready", "revision": 7})
             self.assertEqual(json.loads(events[2]["text"]), {"type": "pong"})
+            with patch.object(budget_sync, "SESSION_CHECK_SECONDS", 0), patch.object(
+                    budget_sync, "principal_from_token", AsyncMock(side_effect=[
+                        {"id": actor, "is_owner": True}, None])):
+                expired = await connect("mock")
+                self.assertEqual(json.loads(expired[1]["text"])["type"], "ready")
+                self.assertEqual(expired[-1]["code"], 4401)
             with patch.object(gdrive, "Fernet") as cipher, patch.object(gdrive, "get_jwt_secret") as fallback:
                 gdrive._fernet()
                 cipher.assert_called_once_with("mock")
@@ -285,20 +318,19 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         files = AsyncMock()
         files.find_one.return_value = None
         with patch.object(storage, "db", SimpleNamespace(files=files)), patch.object(
-                storage, "principal_from_token", AsyncMock(return_value={"id": "account"})), patch.object(
                 storage, "get_object") as read, patch.object(storage, "file_permission", AsyncMock()) as permission:
             with self.assertRaises(HTTPException) as error:
-                await storage.download("file", "mock")
+                await storage.download("file", {"id": "account"})
             self.assertEqual(error.exception.status_code, 404)
             files.find_one.assert_awaited_with({"id": "file", "owner_id": "account", "is_deleted": False})
             files.find_one.return_value = {"storage_path": "mock", "original_filename": "Nota.xml"}
             permission.side_effect = HTTPException(403)
             with self.assertRaises(HTTPException):
-                await storage.download("file", "mock")
+                await storage.download("file", {"id": "account"})
             read.assert_not_called()
             permission.side_effect = None
             read.return_value = (b"mock", "application/xml")
-            response = await storage.download("file", "mock")
+            response = await storage.download("file", {"id": "account"})
             self.assertTrue(response.headers["content-disposition"].startswith("attachment"))
 
     def test_files(self):

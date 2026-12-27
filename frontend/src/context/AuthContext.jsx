@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import api from "@/lib/api";
+import api, { notifySession } from "@/lib/api";
 import { makeCan } from "@/lib/permissions";
 import { toast } from "sonner";
 
@@ -9,22 +9,15 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null); // null = checking
   const [ready, setReady] = useState(false);
 
+  const generation = useRef(0);
   useEffect(() => {
-    const token = localStorage.getItem("token");
-    if (!token) {
-      setUser(false);
-      setReady(true);
-      return;
-    }
-    api
-      .get("/auth/me")
-      .then((res) => { if (token === localStorage.getItem("token")) setUser(res.data); })
-      .catch((err) => {
-        if (token !== localStorage.getItem("token")) return;
-        if (err.response?.status === 401) localStorage.removeItem("token");
-        setUser(false);
-      })
-      .finally(() => setReady(true));
+    localStorage.removeItem("token");
+    let active = true;
+    api.get("/auth/me", { skipRedirect: true })
+      .then(({ data }) => { if (active) setUser(data); })
+      .catch(() => { if (active) setUser(false); })
+      .finally(() => { if (active) setReady(true); });
+    return () => { active = false; };
   }, []);
 
   // Permissões mudam no servidor sem novo login (o administrador edita o
@@ -36,14 +29,14 @@ export function AuthProvider({ children }) {
     if (now - lastRefresh.current < 3000) return;
     lastRefresh.current = now;
     try {
-      const token = localStorage.getItem("token");
+      const version = generation.current;
       const { data } = await api.get("/auth/me");
-      if (token && token === localStorage.getItem("token")) setUser(data);
+      if (version === generation.current) setUser(data);
     } catch { /* 401 já é tratado pelo interceptor */ }
   }, []);
   useEffect(() => {
     const onSession = (event) => {
-      if (event.key === "token" || event.key === null) window.location.reload();
+      if (event.key === "vorcel:session" || event.key === null) window.location.reload();
     };
     window.addEventListener("storage", onSession);
     return () => window.removeEventListener("storage", onSession);
@@ -57,22 +50,26 @@ export function AuthProvider({ children }) {
 
   // Aceita e-mail (usuário principal) ou login (usuário interno).
   const login = async (identifier, password) => {
-    const { data } = await api.post("/auth/login", { login: identifier, password });
-    localStorage.setItem("token", data.token);
-    setUser(data.user);
-    return data.user;
+    await api.post("/auth/login", { login: identifier, password });
+    generation.current++;
+    const { data } = await api.get("/auth/me", { skipRedirect: true });
+    setUser(data);
+    notifySession();
+    return data;
   };
 
   const logout = async () => {
-    const token = localStorage.getItem("token");
-    localStorage.removeItem("token");
-    setUser(false);
-    if (!token) return;
     try {
-      await api.post("/auth/logout", null, { headers: { Authorization: `Bearer ${token}` }, timeout: 8000 });
+      await api.post("/auth/logout", null, { timeout: 8000, skipRedirect: true });
     } catch (err) {
-      if (err.response?.status !== 401) toast.warning("Saída local concluída. Não foi possível confirmar a revogação no servidor.");
+      if (err.response?.status !== 401) {
+        toast.warning("Não foi possível confirmar a saída. Tente novamente.");
+        return;
+      }
     }
+    generation.current++;
+    setUser(false);
+    notifySession();
   };
 
   // O perfil salvo (PUT /auth/profile) não traz permissões: mescla com o atual.

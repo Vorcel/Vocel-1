@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useData } from "@/context/DataContext";
-import api, { authedUrl, formatApiError } from "@/lib/api";
+import api, { proposalUrl, formatApiError } from "@/lib/api";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
@@ -77,10 +77,9 @@ export const PropostaViewerModal = ({ open, onOpenChange, bid, pid, onSelect, on
   const pronto = estado === "synced";
   const linkEdicao = situacao?.web_view_link || prop.google_web_view_link;
 
-  const pidQs = propId ? `pid=${encodeURIComponent(propId)}` : "";
-  const previewUrl = bidId ? authedUrl(`/bids/${bidId}/proposta/preview.pdf?${pidQs}`) : null;
-  const docxUrl = bidId ? authedUrl(`/bids/${bidId}/proposta/download?format=docx&${pidQs}`) : null;
-  const pdfUrl = bidId ? authedUrl(`/bids/${bidId}/proposta/download?format=pdf&${pidQs}`) : null;
+  const previewUrl = proposalUrl(bidId, propId);
+  const docxUrl = proposalUrl(bidId, propId, "docx");
+  const pdfUrl = proposalUrl(bidId, propId, "pdf");
   const atualizado = fmtDateTime(prop.updated_at);
 
   const irPara = (i) => { if (propostas[i]) onSelect?.(propostas[i].id); };

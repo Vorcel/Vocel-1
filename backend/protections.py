@@ -11,6 +11,14 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
 
+def production_mode():
+    return os.getenv("APP_ENV", "").lower() == "production" or os.getenv("RENDER") == "true"
+
+
+def session_cookie():
+    return "__Host-vorcel" if production_mode() else "vorcel_local"
+
+
 def allowed_origins(production):
     values = [os.getenv("FRONTEND_URL", ""), *os.getenv("CORS_ORIGINS", "").split(",")]
     origins = set() if production else {"http://localhost:3000", "http://127.0.0.1:3000"}
@@ -48,6 +56,10 @@ class ResponsePolicy:
         self.origins = origins
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "websocket":
+            from starlette.datastructures import Headers
+            if Headers(scope=scope).get("origin") not in self.origins:
+                return await send({"type": "websocket.close", "code": 4403})
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
 
@@ -61,14 +73,16 @@ class ResponsePolicy:
                 headers["X-Content-Type-Options"] = "nosniff"
                 headers["Referrer-Policy"] = "no-referrer"
                 headers["Cache-Control"] = "private, no-store"
+                headers["Content-Security-Policy"] = "frame-ancestors 'self' " + " ".join(self.origins)
                 if self.production:
                     headers["Strict-Transport-Security"] = "max-age=31536000"
             await send(message)
 
         request = Request(scope)
         headers = request.headers
-        if (scope["method"] not in {"GET", "HEAD", "OPTIONS"} and request.cookies.get("access_token")
-                and headers.get("origin") not in self.origins and not headers.get("authorization", "").startswith("Bearer ")):
+        if (scope["method"] not in {"GET", "HEAD", "OPTIONS"}
+                and (request.cookies.get(session_cookie()) or scope["path"] == "/api/auth/login")
+                and headers.get("origin") not in self.origins):
             return await JSONResponse({"detail": "Origem não autorizada."}, 403)(scope, receive, protected_send)
         try:
             await self.app(scope, receive, protected_send)
@@ -88,7 +102,7 @@ async def invalid_request(request, exc):
 
 
 def configure_http(app):
-    production = os.getenv("APP_ENV", "").lower() == "production" or os.getenv("RENDER") == "true"
+    production = production_mode()
     if production and len(os.getenv("JWT_SECRET", "").strip().encode()) < 32:
         raise RuntimeError("Configure JWT_SECRET com pelo menos 32 bytes em produção")
     app.add_exception_handler(RequestValidationError, invalid_request)

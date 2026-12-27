@@ -373,7 +373,6 @@ export function useBudgetSync({ bidId, remessaId = null, enabled, rows, setRows 
     const connect = () => {
       clearTimeout(retryTimer);
       ws = new WebSocket(url);
-      ws.onopen = () => ws.send(JSON.stringify({ type: "auth", token: localStorage.getItem("token") }));
       ws.onmessage = (m) => {
         let ev;
         try { ev = JSON.parse(m.data); } catch { return; }
@@ -394,7 +393,7 @@ export function useBudgetSync({ bidId, remessaId = null, enabled, rows, setRows 
       ws.onclose = (e) => {
         clearInterval(pingTimer);
         if (closed) return;
-        if (e.code === 4401 || e.code === 4404) return; // sem acesso: não insiste
+        if (e.code === 4401 || e.code === 4403 || e.code === 4404) return; // sem acesso: não insiste
         const wait = Math.min(1000 * 2 ** attempt, 20000) + Math.random() * 500;
         attempt += 1;
         retryTimer = setTimeout(connect, wait);

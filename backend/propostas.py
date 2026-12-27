@@ -17,19 +17,17 @@ ainda lê o campo antigo (abas com o frontend anterior abertas durante o deploy)
 Cada rota aceita `?pid=` para escolher a proposta; sem ele, vale a primeira.
 
 Isolamento multi-usuário: todo acesso passa por `_owned_bid(bid_id, owner)`; bid de
-outro usuário retorna 404 (não revela existência). Downloads usam o mesmo padrão
-`?auth=` do `storage.py`, porque <iframe>/<a> não enviam header Authorization.
+outro usuário retorna 404 (não revela existência). Downloads usam a sessão autenticada da API.
 """
 import logging
 import uuid
 from typing import Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 
 import gdrive
-from auth import get_current_user, principal_from_token
-from permissions import require
+from auth import get_current_user
 from db import db, now_iso
 from routes import _owned_bid, ser, uid
 from storage import APP_NAME, MAX_SIZE, disposition, get_object, put_object, validate_upload
@@ -290,19 +288,6 @@ async def delete_proposta(bid_id: str, pid: Optional[str] = Query(None), current
     return await _save_propostas(bid_id, owner, [p for p in _propostas(bid) if p["id"] != alvo["id"]])
 
 
-async def _resolve_requester(auth: Optional[str], authorization: Optional[str]) -> str:
-    """Token via `?auth=` (iframe/link) ou header Bearer — mesmo padrão do storage.py."""
-    token = auth
-    if not token and authorization and authorization.startswith("Bearer "):
-        token = authorization[7:]
-    current = await principal_from_token(token)
-    if not current:
-        raise HTTPException(status_code=401, detail="Não autenticado")
-    # Rotas com token na URL não passam pela tabela central: checa aqui.
-    require(current, "propostas.view")
-    return current["id"]
-
-
 async def _original_bytes(prop: dict, owner: str) -> bytes:
     """Recupera o DOCX original do R2 a partir do registro em `db.files`."""
     record = await db.files.find_one({"id": prop.get("file_id"), "owner_id": owner, "is_deleted": False})
@@ -373,11 +358,11 @@ def _google_http_error(e: "gdrive.GoogleError") -> HTTPException:
 
 @propostas_router.get("/bids/{bid_id}/proposta/preview.pdf")
 async def preview_proposta(
-    bid_id: str, pid: Optional[str] = Query(None), auth: str = Query(None), authorization: str = Header(None)
+    bid_id: str, pid: Optional[str] = Query(None), current=Depends(get_current_user)
 ):
     """Representação PDF da versão ATUAL do Google Docs, exibida no <iframe> do
     visualizador. É o que permite ler a proposta sem baixar e sem abrir o Docs."""
-    requester = await _resolve_requester(auth, authorization)
+    requester = uid(current)
     bid = await _require_bid(bid_id, requester)
     prop = _require_proposta(bid, pid)
 
@@ -403,13 +388,12 @@ async def download_proposta(
     bid_id: str,
     format: str = Query("docx", pattern="^(docx|pdf)$"),
     pid: Optional[str] = Query(None),
-    auth: str = Query(None),
-    authorization: str = Header(None),
+    current=Depends(get_current_user),
 ):
     """Baixa a proposta. Com Google sincronizado devolve a versão ATUAL do Google
     Docs (incorpora as edições feitas lá); em DOCX, o original do R2 é o fallback
     quando o Google estiver indisponível ou a conta não conectada."""
-    requester = await _resolve_requester(auth, authorization)
+    requester = uid(current)
     bid = await _require_bid(bid_id, requester)
     prop = _require_proposta(bid, pid)
     google_id = prop.get("google_file_id")

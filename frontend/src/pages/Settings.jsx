@@ -15,7 +15,7 @@ import { ResponsiblesTab } from "@/components/settings/ResponsiblesTab";
 import { useAuth } from "@/context/AuthContext";
 import { useData } from "@/context/DataContext";
 import { useTheme } from "@/context/ThemeContext";
-import api, { fileUrl, formatApiError } from "@/lib/api";
+import api, { notifySession, fileUrl, formatApiError } from "@/lib/api";
 import { smartTitleCase } from "@/lib/textcase";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -39,11 +39,8 @@ function ProfileTab() {
 
   const changePassword = async () => {
     try {
-      const previous = localStorage.getItem("token");
-      const { data } = await api.post("/auth/change-password", pwd);
-      if (data.token && previous && localStorage.getItem("token") === previous) {
-        localStorage.setItem("token", data.token);
-      }
+      await api.post("/auth/change-password", pwd);
+      notifySession();
       setPwd({ current_password: "", new_password: "" });
       toast.success("Senha alterada");
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }

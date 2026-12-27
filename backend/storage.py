@@ -9,10 +9,10 @@ from zipfile import BadZipFile, ZipFile
 
 import boto3
 from botocore.exceptions import ClientError
-from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, Query, Header, Response
+from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, Response
 
 from db import db, now_iso
-from auth import get_current_user, principal_from_token
+from auth import get_current_user
 from permissions import file_permission
 
 logger = logging.getLogger(__name__)
@@ -147,16 +147,7 @@ async def upload(file: UploadFile = File(...), current=Depends(get_current_user)
 
 
 @files_router.get("/files/{file_id}")
-async def download(file_id: str, auth: str = Query(None), authorization: str = Header(None)):
-    # Token chega via query (?auth=) quando carregado por <img>/<a>, ou via header Bearer.
-    token = auth
-    if not token and authorization and authorization.startswith("Bearer "):
-        token = authorization[7:]
-    # Mesmas validações do header: usuário ativo, versão do token, conta ativa.
-    current = await principal_from_token(token)
-    if not current:
-        raise HTTPException(status_code=401, detail="Não autenticado")
-
+async def download(file_id: str, current=Depends(get_current_user)):
     # Isolamento: o arquivo precisa ser DESTA conta (outra conta => 404, sem revelar).
     record = await db.files.find_one({"id": file_id, "owner_id": current["id"], "is_deleted": False})
     if not record:

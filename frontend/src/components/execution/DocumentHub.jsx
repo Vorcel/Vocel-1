@@ -46,7 +46,7 @@ export const COLORS = {
 };
 
 // Abre o documento no navegador (nova aba), pelo MESMO endpoint autenticado das
-// demais telas: /api/files/{id}?auth=<token>. Nada vira público.
+// demais telas: /api/files/{id}. Nada vira público.
 export const openFile = (id) => {
   const url = fileUrl(id);
   if (url) window.open(url, "_blank", "noopener,noreferrer");

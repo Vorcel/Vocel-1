@@ -3,14 +3,12 @@ import axios from "axios";
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
 
-const api = axios.create({ baseURL: API });
+const api = axios.create({ baseURL: API, withCredentials: true });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem("token");
   const base = new URL(API, window.location.origin);
   const target = new URL(api.getUri(config), window.location.origin);
   if (target.origin !== base.origin) throw new Error("Destino externo à API do Vorcel.");
-  if (token && !config.headers.Authorization) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 
@@ -20,9 +18,7 @@ let lastForbiddenToast = 0;
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    const current = localStorage.getItem("token");
-    if (err.response?.status === 401 && current && err.config?.headers?.Authorization === `Bearer ${current}` && !window.location.pathname.includes("/login")) {
-      localStorage.removeItem("token");
+    if (err.response?.status === 401 && !err.config?.skipRedirect && window.location.pathname !== "/login") {
       window.location.href = "/login";
     }
     if (err.response?.status === 403 && err.response?.data?.detail?.code === "forbidden") {
@@ -46,19 +42,22 @@ export function formatApiError(detail) {
   return String(detail);
 }
 
-// Build a file URL that an <img>/<a> can load with token via query param
+// O navegador anexa o cookie somente ao destino da API.
 export function fileUrl(fileId) {
-  if (!fileId) return null;
-  const token = localStorage.getItem("token");
-  return `${API}/files/${fileId}?auth=${token}`;
+  return fileId ? `${API}/files/${encodeURIComponent(fileId)}` : null;
 }
 
-// Mesma ideia do fileUrl, para qualquer rota da API carregada por <iframe>/<a>
-// (preview e download da proposta), que não enviam o header Authorization.
-export function authedUrl(path) {
-  const token = localStorage.getItem("token");
-  const sep = path.includes("?") ? "&" : "?";
-  return `${API}${path}${sep}auth=${token}`;
+export function proposalUrl(bidId, pid, format) {
+  if (!bidId) return null;
+  const query = new URLSearchParams();
+  if (format) query.set("format", format);
+  if (pid) query.set("pid", pid);
+  const route = format ? "download" : "preview.pdf";
+  return `${API}/bids/${encodeURIComponent(bidId)}/proposta/${route}${query.toString() ? "?" + query : ""}`;
+}
+
+export function notifySession() {
+  localStorage.setItem("vorcel:session", String(Date.now()));
 }
 
 export default api;
