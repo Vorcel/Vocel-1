@@ -9,11 +9,11 @@ import { BankLogo, FinIcon } from "./icons";
 import { ChipSelect, keepScroll } from "./ui";
 
 export function CardThumb({ card, size = "sm" }) {
-  const cls = size === "sm" ? "h-[18px] w-[28px]" : "h-[22px] w-[34px]";
+  const cls = size === "lg" ? "h-[34px] w-[54px]" : size === "sm" ? "h-[18px] w-[28px]" : "h-[22px] w-[34px]";
   if (card?.imagem_file_id) return <img src={fileUrl(card.imagem_file_id)} alt="" className={cn(cls, "shrink-0 rounded-[4px] object-cover")} />;
   return (
     <span className={cn(cls, "flex shrink-0 items-center justify-center rounded-[4px]")} style={{ background: "var(--fin-muted-soft)", color: "var(--fin-ink-3)" }}>
-      <CreditCard size={13} />
+      <CreditCard size={size === "lg" ? 22 : 13} />
     </span>
   );
 }

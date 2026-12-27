@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, ArrowDownToLine, ArrowRight, ArrowUpFromLine, ChartColumnIncreasing, ClipboardCheck, LayoutDashboard, ListOrdered, Scale } from "lucide-react";
+import { AlertTriangle, ArrowDownToLine, ArrowRight, ArrowUpFromLine, ChartColumnIncreasing, ClipboardCheck, LayoutDashboard, ListChecks, ListOrdered, Scale } from "lucide-react";
 import { toast } from "sonner";
 import { useFinance } from "@/context/FinanceContext";
 import { useData } from "@/context/DataContext";
@@ -10,6 +10,29 @@ import { EntriesTable } from "@/components/financeiro/EntriesTable";
 import { useEntryFilters } from "@/components/financeiro/EntryFilters";
 import { ExecutionUpdates, ReceivableQueue, useReceivableQueue } from "@/components/financeiro/ReceivableQueue";
 import { FinButton, FinSelect, KpiCard, PageHeader, Panel, TonePill } from "@/components/financeiro/ui";
+
+function SelectionCard({ rows }) {
+  let entradas = 0;
+  let saidas = 0;
+  for (const e of rows) {
+    const quitada = e.status === "pago" || e.status === "recebido";
+    const valor = quitada ? e.amount_cents : e.open_cents;
+    if (e.type === "receber") entradas += valor;
+    else saidas += valor;
+  }
+  const saldo = entradas - saidas;
+  return (
+    <KpiCard testid="fin-kpi-selecionadas" icon={ListChecks} label="Selecionadas"
+      tone={saldo < 0 ? "danger" : "info"} value={money(saldo)}
+      sub={(
+        <span className="block whitespace-normal" aria-live="polite">
+          <span className="block">Entradas {money(entradas)}</span>
+          <span className="block">Saídas {money(saidas)}</span>
+          {rows.length} {rows.length === 1 ? "transação" : "transações"}
+        </span>
+      )} />
+  );
+}
 
 // Página inicial do Financeiro = centro operacional, nesta ordem fixa:
 //   1. Cards  2. Tabela COMPLETA de lançamentos (o mesmo EntriesTable de
@@ -24,6 +47,7 @@ export default function Overview() {
   const { params } = filters;
   const [months, setMonths] = useState(6);
   const [ov, setOv] = useState(null);
+  const [selecionadas, setSelecionadas] = useState([]);
   const [flow, setFlow] = useState(null);
   const queue = useReceivableQueue();
   const periodText = flowTitle(filters.period);
@@ -48,7 +72,7 @@ export default function Overview() {
       <PageHeader icon={LayoutDashboard} title="Financeiro" subtitle="Gestão de contas, recebimentos, pagamentos e fluxo de caixa." />
 
       {/* 1 — Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="fin-overview-cards">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5" data-testid="fin-overview-cards">
         <KpiCard testid="fin-kpi-receber" icon={ArrowDownToLine} tone="success" highlight flow="in" label={realizado ? "Recebido no Período" : "A Receber no Período"}
           value={money(entra[0])} sub={`${entra[1] ?? 0} lançamento(s) · ${periodText}`}
           onClick={() => navigate("/financeiro/receber")} />
@@ -60,12 +84,13 @@ export default function Overview() {
         <KpiCard testid="fin-kpi-vencidas" icon={AlertTriangle} tone="danger" label="Vencidas"
           value={money((venc.receber_cents || 0) + (venc.pagar_cents || 0))}
           sub={`${venc.pagar_count || 0} a pagar · ${venc.receber_count || 0} a receber · ${periodText}`} />
+        <SelectionCard rows={selecionadas} />
       </div>
 
       {/* 2 — Lançamentos (tabela completa) */}
       <Panel className="mt-5" icon={ListOrdered} title="Lançamentos" testid="fin-overview-entries"
         subtitle="Contas a pagar e a receber, parcelas e recorrências.">
-        <EntriesTable intervalo={ov?.intervalo} filters={filters} pageKey="lancamentos" />
+        <EntriesTable intervalo={ov?.intervalo} filters={filters} pageKey="lancamentos" onSelectionChange={setSelecionadas} />
       </Panel>
 
       {/* 3 — Fluxo Previsto (Ref10) + fila de aprovação ao lado */}

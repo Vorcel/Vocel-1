@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  Ban, CheckCircle2, Copy, Eye, History, MoreHorizontal, PencilLine, Receipt, RotateCcw, Trash2, Truck, Undo2,
+  Ban, CheckCircle2, Copy, Eye, History, MoreVertical, PencilLine, Receipt, RotateCcw, Trash2, Truck, Undo2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { DatePickerInput } from "@/components/DatePickerInput";
@@ -24,35 +24,28 @@ function formaLabel(e, byId) {
   return (e.payment_method_id && byId[e.payment_method_id]?.nome) || e.payment_method_name || "";
 }
 
-// Ação principal visível (Pagar/Receber, só com saldo em aberto) + menu ⋮.
+// A baixa só aparece para quem tem permissão e saldo em aberto.
 export function EntryRowActions({ entry: e }) {
   const { acaoLancamento, editarLancamento, duplicarLancamento } = useFinance();
   const { can } = useAuth();
   // finance.<pagar|receber>.<ação> — o backend valida de novo cada operação.
   const p = (acao) => can(`finance.${e.type}.${acao}`);
-  const open = isOpenEntry(e);
+  const podeBaixar = isOpenEntry(e) && e.open_cents > 0 && p("settle");
   const virgem = e.status === "pendente" && !hasSettlements(e);
   return (
     <div className="flex items-center justify-end gap-1">
-      {open && p("settle") && (
-        <button data-testid={`fin-settle-${e.id}`} onClick={() => acaoLancamento("settle", e)}
-          className="rounded-md px-2 py-1 text-[13px] font-semibold transition-colors hover:brightness-95"
-          style={{ background: "var(--fin-primary-soft)", color: "var(--fin-primary)" }}>
-          {e.type === "pagar" ? "Pagar" : "Receber"}
-        </button>
-      )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button data-testid={`fin-menu-${e.id}`} className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-[var(--fin-muted-soft)]" style={{ color: "var(--fin-ink-2)" }} title="Mais ações">
-            <MoreHorizontal size={17} />
+          <button type="button" aria-label={`Ações de ${e.description}`} data-testid={`fin-menu-${e.id}`} className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-[var(--fin-muted-soft)]" style={{ color: "var(--fin-ink-2)" }} title="Mais ações">
+            <MoreVertical size={18} />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
+          {podeBaixar && <DropdownMenuItem onClick={() => acaoLancamento("settle", e)} data-testid={`fin-settle-${e.id}`}><CheckCircle2 size={15} className="mr-2" /> Dar baixa</DropdownMenuItem>}
           <DropdownMenuItem onClick={() => acaoLancamento("detail", e)} data-testid={`fin-view-${e.id}`}><Eye size={15} className="mr-2" /> Visualizar</DropdownMenuItem>
           {e.status !== "cancelado" && p("edit") && <DropdownMenuItem onClick={() => editarLancamento(e)} data-testid={`fin-edit-${e.id}`}><PencilLine size={15} className="mr-2" /> Editar</DropdownMenuItem>}
           {p("create") && <DropdownMenuItem onClick={() => duplicarLancamento(e)} data-testid={`fin-duplicate-${e.id}`}><Copy size={15} className="mr-2" /> Duplicar lançamento</DropdownMenuItem>}
           <DropdownMenuSeparator />
-          {open && p("settle") && <DropdownMenuItem onClick={() => acaoLancamento("settle", e)}><CheckCircle2 size={15} className="mr-2" /> {e.type === "pagar" ? "Registrar pagamento" : "Registrar recebimento"}</DropdownMenuItem>}
           {hasSettlements(e) && <DropdownMenuItem onClick={() => acaoLancamento("settlements", e)} data-testid={`fin-settlements-${e.id}`}><Receipt size={15} className="mr-2" /> Baixas e estornos</DropdownMenuItem>}
           {e.status === "cancelado" && p("cancel") && <DropdownMenuItem onClick={() => acaoLancamento("reopen", e)} data-testid={`fin-reopen-${e.id}`}><RotateCcw size={15} className="mr-2" /> Reativar</DropdownMenuItem>}
           {virgem && p("cancel") && <DropdownMenuItem onClick={() => acaoLancamento("cancel", e)} data-testid={`fin-cancel-${e.id}`}><Ban size={15} className="mr-2" /> Cancelar</DropdownMenuItem>}

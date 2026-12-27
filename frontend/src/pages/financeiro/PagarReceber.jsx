@@ -13,7 +13,7 @@ import { EmptyState, KpiCard, Money, PageHeader, Panel, TonePill } from "@/compo
 // Cards = agregado do servidor com os MESMOS filtros da tabela (todas as páginas).
 function useTypeSummary(type) {
   const { version } = useFinance();
-  const filters = useEntryFilters({ type });
+  const filters = useEntryFilters({ type, initialStatus: type === "pagar" ? "aberto" : "" });
   const { params } = filters;
   const [data, setData] = useState(null);
   const [selecionados, setSelecionados] = useState([]);

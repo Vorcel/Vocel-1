@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Inbox, Plus, Repeat, Search, SlidersHorizontal, X } from "lucide-react";
 import { toast } from "sonner";
 import { SortArrows } from "@/components/table/SortArrows";
@@ -8,10 +8,11 @@ import { useFinance } from "@/context/FinanceContext";
 import { useAuth } from "@/context/AuthContext";
 import { MODOS, apiError, dueAlert, finApi, flowTitle, fmtDate, isOpenEntry, money, quickFilters, todaySP } from "@/lib/financeiro";
 import { EntryRowActions } from "./EntryActions";
+import { CardThumb } from "./PaymentFields";
 import { CardQuickFilter, EMPTY_ADV, TagQuickFilter, QuickFilters } from "./EntryFilters";
 import { PeriodModes, PeriodStepper } from "./PeriodControls";
 import { TagPicker } from "./TagPicker";
-import { Amount, CategoryChip, EmptyState, EntryStatus, FinButton, FinInput, FinSelect, Pager, TagChips, TonePill } from "./ui";
+import { Amount, CategoryChip, EmptyState, FinButton, FinInput, FinSelect, Pager, StatusPill, TagChips, TonePill } from "./ui";
 
 // Status além dos filtros rápidos (mesmo estado: escolher aqui tira o botão rápido).
 const STATUS_OPTS = {
@@ -19,6 +20,20 @@ const STATUS_OPTS = {
   receber: [["", "Status: pelos filtros rápidos"], ["a_vencer", "A vencer"], ["parcial", "Parcialmente recebidos"], ["cancelado", "Cancelados"]],
   all: [["", "Status: pelos filtros rápidos"], ["a_vencer", "A vencer"], ["parcial", "Com baixa parcial"], ["cancelado", "Cancelados"]],
 };
+
+function RowStatus({ entry, alerta }) {
+  if (!isOpenEntry(entry)) return <StatusPill status={entry.status} />;
+  if (alerta === "atrasado") return <StatusPill status="atrasado" />;
+  const pagar = entry.type === "pagar";
+  if (entry.status === "parcial") {
+    return <TonePill tone="warning">{pagar ? "Pago parcial" : "Recebido parcial"}</TonePill>;
+  }
+  return (
+    <TonePill tone="info" className="!bg-blue-50 !text-blue-700 dark:!bg-blue-950 dark:!text-blue-300">
+      {pagar ? "A pagar" : "A receber"}
+    </TonePill>
+  );
+}
 
 function RowCheckbox({ indeterminate, ...props }) {
   const ref = useRef(null);
@@ -31,9 +46,8 @@ function RowCheckbox({ indeterminate, ...props }) {
 
 // Tabela de lançamentos com paginação/ordenação NO SERVIDOR (só a página atual
 // trafega). `filters` = useEntryFilters da página: o MESMO estado alimenta os cards.
-// `onSelectionChange(rows)` liga a seleção por checkbox (A Pagar / A Receber):
-// só linhas VISÍVEIS com saldo em aberto; qualquer mudança de filtro, página ou
-// ordenação limpa a seleção (nunca há item marcado invisível).
+// Na Visão Geral a seleção é para consulta de toda a página visível.
+// Para baixa em A Pagar / A Receber, só entram lançamentos em aberto.
 // `intervalo` = primeiro e último vencimento do recorte (texto de "Todos os períodos").
 export function EntriesTable({ filters, pageKey, onSelectionChange, intervalo }) {
   const { type, period, setPeriod, status, setStatus, qText, setQText, adv, setAdv, key: filterKey, params: filterParams } = filters;
@@ -52,10 +66,13 @@ export function EntriesTable({ filters, pageKey, onSelectionChange, intervalo })
   const [showAdv, setShowAdv] = useState(false);
   const [data, setData] = useState({ items: [], total: 0 });
   const [loading, setLoading] = useState(true);
+  const pagamentoDestacado = pageKey === "lancamentos" || pageKey === "pagar";
   const selectable = !!onSelectionChange;
-  const [sel, setSel] = useState({ scope: "", ids: [] });
+  const consulta = pageKey === "lancamentos";
 
   const key = JSON.stringify({ ...filterParams, page, page_size: pageSize, sort: sort.key, dir: sort.dir });
+  const selScope = `${key}|${qText}`;
+  const [sel, setSel] = useState({ scope: selScope, ids: [] });
   useEffect(() => {
     let alive = true;
     setLoading(true);
@@ -66,46 +83,66 @@ export function EntriesTable({ filters, pageKey, onSelectionChange, intervalo })
         // A baixa pode esvaziar a última página: volta para a última existente.
         const last = Math.max(1, Math.ceil(d.total / d.page_size));
         if (d.page > last) setPageState({ scope: pageScope, page: last });
-        // Linha que deixou de estar em aberto sai da seleção.
-        const abertas = new Set(d.items.filter(isOpenEntry).map((e) => e.id));
-        setSel((s) => ({ ...s, ids: s.ids.filter((id) => abertas.has(id)) }));
+        const visiveis = new Set((consulta ? d.items : d.items.filter(isOpenEntry)).map((e) => e.id));
+        setSel((s) => ({ ...s, ids: s.ids.filter((id) => visiveis.has(id)) }));
       })
       .catch((e) => alive && toast.error(apiError(e)))
       .finally(() => alive && setLoading(false));
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, version]);
+  }, [key, version, consulta]);
 
   // Texto ainda não aplicado (debounce) também já limpa a seleção.
-  const selScope = `${key}|${qText}`;
-  const selIds = sel.scope === selScope ? sel.ids : [];
+  if (sel.scope !== selScope) setSel({ scope: selScope, ids: [] });
+  const selIds = sel.ids;
   const setIds = (ids) => setSel({ scope: selScope, ids });
-  const selecionaveis = data.key === key ? data.items.filter(isOpenEntry) : [];
-  const selecionados = selecionaveis.filter((e) => selIds.includes(e.id));
+  const selecionaveis = useMemo(() => {
+    if (data.key !== key) return [];
+    return consulta ? data.items : data.items.filter(isOpenEntry);
+  }, [data, key, consulta]);
+  const selecionados = useMemo(() => selecionaveis.filter((e) => selIds.includes(e.id)), [selecionaveis, selIds]);
   const todos = selecionaveis.length > 0 && selecionados.length === selecionaveis.length;
   const totalSel = selecionados.reduce((s, e) => s + e.open_cents, 0);
-  const selSig = selecionados.map((e) => `${e.id}:${e.open_cents}`).join(",");
   useEffect(() => {
     onSelectionChange?.(selecionados);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selSig]);
+  }, [onSelectionChange, selecionados]);
   const podeBaixar = !!type && can(`finance.${type}.settle`);
   const statusExtra = !quickFilters(type).some((qf) => qf.status === status);
 
   const advCount = Object.entries(adv).filter(([k, v]) => (Array.isArray(v) ? v.length : v) && !(type && k === "type")).length + (statusExtra ? 1 : 0);
   const catList = cad.categoria.filter((c) => !type || c.tipo === (type === "receber" ? "receita" : "despesa"));
   const head = (label, sortKey, align) => (
-    <th className={align === "right" ? "text-right" : undefined}>
-      <span className="inline-flex items-center">{label}{sortKey && <SortArrows active={sort.key === sortKey} dir={sort.dir} onClick={() => toggleSort(sortKey)} testid={`fin-sort-${sortKey}`} />}</span>
+    <th className={align === "right" ? "!text-right" : align === "center" ? "!text-center" : undefined}>
+      <span className={align === "center" ? "relative inline-flex items-center px-4" : "inline-flex items-center"}>
+        {label}
+        {sortKey && (
+          <span className={align === "center" ? "absolute right-0 inline-flex" : "inline-flex"}>
+            <SortArrows active={sort.key === sortKey} dir={sort.dir} onClick={() => toggleSort(sortKey)} testid={`fin-sort-${sortKey}`} />
+          </span>
+        )}
+      </span>
     </th>
   );
   const pagamento = (e) => {
     const forma = (e.payment_method_id && cad.forma.find((x) => x.id === e.payment_method_id)?.nome) || e.payment_method_name
       || (e.card_id ? "Cartão de crédito" : null);
-    const conta = (e.card_id && (cad.cartao.find((x) => x.id === e.card_id)?.nome || e.card_name)) ||
+    const cartao = e.card_id && cad.cartao.find((x) => x.id === e.card_id);
+    const conta = (e.card_id && (cartao?.nome || e.card_name)) ||
       (e.bank_account_id && (cad.conta.find((x) => x.id === e.bank_account_id)?.nome || e.account_name));
     if (!forma && !conta) return <span style={{ color: "var(--fin-ink-3)" }}>—</span>;
-    return <div className="leading-tight"><div>{forma || "—"}</div>{conta && <div className="text-[13px]" style={{ color: "var(--fin-ink-2)" }}>{conta}</div>}</div>;
+    const detalhes = (
+      <div className="leading-tight">
+        <div>{forma || "—"}</div>
+        {conta && <div className="text-[13px]" style={{ color: "var(--fin-ink-2)" }}>{conta}</div>}
+      </div>
+    );
+    if (!pagamentoDestacado || !cartao) return detalhes;
+    return (
+      <div className="flex items-center gap-2 whitespace-nowrap">
+        <CardThumb card={cartao} size="lg" />
+        {detalhes}
+      </div>
+    );
   };
 
   return (
@@ -177,7 +214,7 @@ export function EntriesTable({ filters, pageKey, onSelectionChange, intervalo })
         </div>
       )}
 
-      {selecionados.length > 0 && (
+      {!consulta && selecionados.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-3 py-2 text-sm" data-testid="fin-selection-bar"
           style={{ borderColor: "var(--fin-primary)", background: "var(--fin-primary-soft)", color: "var(--fin-ink)" }}>
           <span className="font-semibold">{selecionados.length} selecionado{selecionados.length === 1 ? "" : "s"}</span>
@@ -194,7 +231,7 @@ export function EntriesTable({ filters, pageKey, onSelectionChange, intervalo })
       )}
 
       <div className="mt-3 overflow-x-auto rounded-xl border" style={{ borderColor: "var(--fin-border)" }}>
-        <table className="fin-table w-full min-w-[860px]">
+        <table className="fin-table w-full min-w-[760px]">
           <thead>
             <tr>
               {selectable && (
@@ -205,14 +242,15 @@ export function EntriesTable({ filters, pageKey, onSelectionChange, intervalo })
                 </th>
               )}
               {head("Vencimento", "due_date")}
+              {pagamentoDestacado && <th>Pagamento</th>}
               {head("Descrição", "description")}
               {!type && <th>Tipo</th>}
               <th>Categoria</th>
-              <th>Pagamento</th>
+              {!pagamentoDestacado && <th>Pagamento</th>}
               <th>Parcela</th>
               {head("Valor", "amount", "right")}
-              {head("Status", "status")}
-              <th className="text-right">Ações</th>
+              {head("Status", "status", "center")}
+              <th scope="col" className="w-px"><span className="sr-only">Ações</span></th>
             </tr>
           </thead>
           <tbody style={{ opacity: loading ? 0.55 : 1 }}>
@@ -220,21 +258,23 @@ export function EntriesTable({ filters, pageKey, onSelectionChange, intervalo })
               // Destaque da LINHA pelo saldo em aberto: atrasado > vence hoje > normal
               // (um fundo só; quitado/cancelado nunca destaca).
               const alerta = dueAlert(e, today);
+              const pagamentoCell = <td className="text-sm" style={{ color: "var(--fin-ink-2)" }}>{pagamento(e)}</td>;
               return (
                 <tr key={e.id} data-testid={`fin-row-${e.id}`} data-alert={alerta || undefined}
                   className={alerta === "atrasado" ? "fin-row-late" : alerta === "hoje" ? "fin-row-today" : undefined}>
                   {selectable && (
                     <td className="w-10">
-                      <RowCheckbox checked={selIds.includes(e.id) && isOpenEntry(e)} disabled={!isOpenEntry(e) || data.key !== key}
+                      <RowCheckbox checked={selecionados.includes(e)} disabled={!selecionaveis.includes(e)}
                         onChange={() => setIds(selIds.includes(e.id) ? selIds.filter((x) => x !== e.id) : [...selIds, e.id])}
-                        aria-label={`Selecionar ${e.description}`} title={isOpenEntry(e) ? undefined : "Sem saldo em aberto"} data-testid={`fin-select-${e.id}`} />
+                        aria-label={`Selecionar ${e.description}`} title={consulta || isOpenEntry(e) ? undefined : "Sem saldo em aberto"} data-testid={`fin-select-${e.id}`} />
                     </td>
                   )}
                   <td className="font-mono-num whitespace-nowrap"
                     style={{ color: alerta === "atrasado" ? "var(--fin-danger)" : alerta === "hoje" ? "var(--fin-warning)" : "var(--fin-ink)", fontWeight: alerta ? 600 : 400 }}>
                     {fmtDate(e.due_date)}
                   </td>
-                  <td className="max-w-[260px]">
+                  {pagamentoDestacado && pagamentoCell}
+                  <td className="min-w-[140px] max-w-[340px]" title={e.request_id ? "Veio da Execução & Pós-Venda" : undefined}>
                     <div className="truncate font-medium" style={{ color: "var(--fin-ink)" }} title={e.description}>{e.description}</div>
                     {(e.client_supplier || e.bid_label || e.tag_ids?.length > 0) && (
                       <div className="flex min-w-0 items-center gap-1.5 text-[13px]" style={{ color: "var(--fin-ink-2)" }}>
@@ -245,7 +285,7 @@ export function EntriesTable({ filters, pageKey, onSelectionChange, intervalo })
                   </td>
                   {!type && <td><TonePill tone={e.type === "pagar" ? "warning" : "success"}>{e.type === "pagar" ? "A Pagar" : "A Receber"}</TonePill></td>}
                   <td><CategoryChip id={e.category_id} name={e.category_name} /></td>
-                  <td className="text-sm" style={{ color: "var(--fin-ink-2)" }}>{pagamento(e)}</td>
+                  {!pagamentoDestacado && pagamentoCell}
                   <td className="whitespace-nowrap text-sm" style={{ color: "var(--fin-ink-2)" }}>
                     {e.sequence_id ? (
                       <span className="inline-flex items-center gap-1" title={MODOS[e.mode]}>
@@ -261,7 +301,7 @@ export function EntriesTable({ filters, pageKey, onSelectionChange, intervalo })
                       </div>
                     )}
                   </td>
-                  <td title={e.request_id ? "Veio da Execução & Pós-Venda" : undefined}><EntryStatus entry={e} /></td>
+                  <td className="text-center"><RowStatus entry={e} alerta={alerta} /></td>
                   <td><EntryRowActions entry={e} /></td>
                 </tr>
               );
