@@ -10,6 +10,7 @@ Rodar:  backend/venv/Scripts/python.exe tests/analytics_test.py
 (ou `pytest backend/tests/analytics_test.py -v` onde houver pytest)
 """
 import asyncio
+from unittest.mock import patch
 import os
 import sys
 from datetime import date
@@ -26,6 +27,19 @@ CONSULTAS = []   # toda query recebida pelo duplo (usado no teste de isolamento)
 # -------------------- duplo de banco em memória --------------------
 def _match(doc, query):
     for campo, cond in (query or {}).items():
+        if campo == "$or":
+            if not any(_match(doc, branch) for branch in cond):
+                return False
+            continue
+        if campo == "remessas.0":
+            if bool(doc.get("remessas")) != cond["$exists"]:
+                return False
+            continue
+        if campo.startswith("remessas."):
+            sub = campo.split(".", 1)[1]
+            if not any(_match(item, {sub: cond}) for item in doc.get("remessas", [])):
+                return False
+            continue
         valor = doc.get(campo)
         if isinstance(cond, dict):
             if "$gte" in cond and (valor is None or valor < cond["$gte"]):
@@ -129,7 +143,7 @@ def _massa():
     #    referência 15/07 -> reconhece R$ 80.000 em JULHO.
     execucoes.append({"bid_id": "b5", "owner_id": OWNER, "objeto": "Objeto", "portal": "Comprasnet",
                       "orgao": "Ministério da Saúde", "current_step": 2, "timeline": TIMELINE_EM(2),
-                      "data_referencia_entrega": "2026-07-15"})
+                      "data_referencia_entrega": "2026-07-15", "empenho_cents": 8_000_000})
     # 2) multi: ainda em "Aguardando Empenho" com data de referência -> NÃO conta.
     execucoes.append({"bid_id": "multi", "owner_id": OWNER, "objeto": "Objeto", "portal": "BLL Compras",
                       "orgao": "Prefeitura", "current_step": 0, "timeline": TIMELINE_EM(0),
@@ -323,6 +337,37 @@ def test_isolamento_por_owner_id():
     outro = _analytics("2026-01-01", "2026-12-31", owner=OUTRO)
     assert outro["summary"]["adjudicated"] == 1
     assert outro["summary"]["total_adjudicated"] == 999999.0
+
+
+def test_empenho_atual_prevalece_sobre_historico_e_orcamento():
+    banco = _massa()
+    execucao = next(e for e in banco.executions.docs if e["bid_id"] == "b5")
+    execucao.update(empenho_cents=7_500_025, empenho_historico=[
+        {"before_cents": 8_000_000, "after_cents": 7_500_025, "acao": "editar"}])
+    with patch.object(A, "db", banco):
+        d = asyncio.run(A.get_analytics(start="2026-01-01", end="2026-12-31", current={"id": OWNER}))
+    assert d["summary"]["committed_value"] == 75000.25
+    assert d["summary"]["total_adjudicated"] == 132000.25
+
+
+def test_remessas_por_data_sem_somar_original():
+    banco = _massa()
+    execucao = next(e for e in banco.executions.docs if e["bid_id"] == "b5")
+    del execucao["data_referencia_entrega"]
+    execucao["remessas"] = [
+        {"id": "a", "current_step": 2, "timeline": TIMELINE_EM(2), "empenho_cents": 300_000,
+         "data_referencia_entrega": "2026-07-02"},
+        {"id": "b", "current_step": 2, "timeline": TIMELINE_EM(2), "empenho_cents": 400_000,
+         "data_referencia_entrega": "2026-08-05"},
+        {"id": "c", "current_step": 0, "timeline": TIMELINE_EM(0), "empenho_cents": 100_000,
+         "data_referencia_entrega": "2026-08-06"},
+    ]
+    with patch.object(A, "db", banco):
+        d = asyncio.run(A.get_analytics(start="2026-01-01", end="2026-12-31", current={"id": OWNER}))
+    assert d["summary"]["total_adjudicated"] == 137000
+    assert d["summary"]["committed_value"] == 7000
+    assert d["monthly"][6]["committed_value"] == 3000
+    assert d["monthly"][7]["committed_value"] == 4000
 
 
 def test_meses_do_periodo():

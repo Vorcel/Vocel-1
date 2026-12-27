@@ -39,7 +39,11 @@ function ProfileTab() {
 
   const changePassword = async () => {
     try {
-      await api.post("/auth/change-password", pwd);
+      const previous = localStorage.getItem("token");
+      const { data } = await api.post("/auth/change-password", pwd);
+      if (data.token && previous && localStorage.getItem("token") === previous) {
+        localStorage.setItem("token", data.token);
+      }
       setPwd({ current_password: "", new_password: "" });
       toast.success("Senha alterada");
     } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); }

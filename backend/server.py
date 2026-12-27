@@ -4,7 +4,7 @@ import logging
 
 from bson import ObjectId
 from fastapi import Depends, FastAPI
-from starlette.middleware.cors import CORSMiddleware
+from protections import configure_http
 
 from db import db
 from auth import auth_router, seed_admin, create_user_indexes
@@ -40,22 +40,16 @@ for _router in (auth_router, users_router, files_router, core_router, propostas_
                 contacts_router, tasks_router):
     app.include_router(_router, dependencies=_AUTHZ)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+configure_http(app)
 
 
 async def migrate_owner_isolation():
     """Backfill idempotente de owner_id para o isolamento multi-usuário.
     Não-destrutivo: apenas adiciona owner_id onde falta, preservando os dados existentes.
     - executions/budgets antigos herdam o owner_id do bid pai;
-    - bids/registros órfãos e os singletons globais (company/preferences/params) vão para o admin."""
-    admin_email = os.environ.get("ADMIN_EMAIL", "admin@licita.com").lower()
-    admin = await db.users.find_one({"email": admin_email})
+    - só atribui órfãos ao admin explicitamente indicado para a migração."""
+    admin_email = os.getenv("LEGACY_OWNER_EMAIL", "").strip().lower()
+    admin = await db.users.find_one({"email": admin_email, "role": "admin"}) if admin_email else None
     admin_id = str(admin["_id"]) if admin else None
 
     async def _owner_from_bid(bid_id: str):
@@ -72,13 +66,19 @@ async def migrate_owner_isolation():
     # executions sem owner -> herda do bid pai
     n_exec = 0
     async for ex in db.executions.find({"owner_id": {"$exists": False}}):
-        await db.executions.update_one({"_id": ex["_id"]}, {"$set": {"owner_id": await _owner_from_bid(ex.get("bid_id", ""))}})
+        owner = await _owner_from_bid(ex.get("bid_id", ""))
+        if not owner:
+            continue
+        await db.executions.update_one({"_id": ex["_id"], "owner_id": {"$exists": False}}, {"$set": {"owner_id": owner}})
         n_exec += 1
 
     # budgets sem owner -> herda do bid pai
     n_bud = 0
     async for bu in db.budgets.find({"owner_id": {"$exists": False}}):
-        await db.budgets.update_one({"_id": bu["_id"]}, {"$set": {"owner_id": await _owner_from_bid(bu.get("bid_id", ""))}})
+        owner = await _owner_from_bid(bu.get("bid_id", ""))
+        if not owner:
+            continue
+        await db.budgets.update_one({"_id": bu["_id"], "owner_id": {"$exists": False}}, {"$set": {"owner_id": owner}})
         n_bud += 1
 
     # singletons globais (company/preferences/params) -> admin
@@ -140,7 +140,7 @@ async def startup():
         # E-mail único só quando existe (usuário interno não tem e-mail) + login único.
         await create_user_indexes()
     except Exception as e:
-        logger.warning(f"User index creation: {e}")
+        logger.warning(f"User index creation: {type(e).__name__}")
     try:
         # Índices de isolamento por usuário (performance das consultas por owner_id)
         await db.bids.create_index("owner_id")
@@ -161,7 +161,7 @@ async def startup():
         # Integração Google: uma conta por usuário (ver gdrive.py).
         await db.integrations.create_index([("owner_id", 1), ("provider", 1)], unique=True)
     except Exception as e:
-        logger.warning(f"Index creation: {e}")
+        logger.warning(f"Index creation: {type(e).__name__}")
     try:
         # Financeiro: consultas por owner + vencimento/status/sequência e os índices
         # únicos que impedem recebível/lançamento duplicado (ver financeiro.py).
@@ -169,7 +169,7 @@ async def startup():
         await create_contact_indexes()
         await create_task_indexes()
     except Exception as e:
-        logger.warning(f"Financeiro index creation: {e}")
+        logger.warning(f"Financeiro index creation: {type(e).__name__}")
     await seed_admin()
     try:
         # Permissões divididas (ex.: execution.edit -> prazos/atestado/pagamento).
@@ -177,30 +177,30 @@ async def startup():
         if n:
             logger.info(f"Permissões legadas migradas: {n} usuário(s)")
     except Exception as e:
-        logger.error(f"Legacy permissions migration failed: {e}")
+        logger.error(f"Legacy permissions migration failed: {type(e).__name__}")
     try:
         await migrate_owner_isolation()
     except Exception as e:
-        logger.error(f"Owner isolation migration failed: {e}")
+        logger.error(f"Owner isolation migration failed: {type(e).__name__}")
     try:
         n = await migrate_task_responsibles()
         if n:
             logger.info(f"Task responsibles migration: {n} tasks converted")
     except Exception as e:
-        logger.error(f"Task responsibles migration failed: {e}")
+        logger.error(f"Task responsibles migration failed: {type(e).__name__}")
     try:
         await migrate_add_status("Encerrado", "#475569", "_encerrado_seeded")
     except Exception as e:
-        logger.error(f"Status seed migration failed: {e}")
+        logger.error(f"Status seed migration failed: {type(e).__name__}")
     try:
         await migrate_status_categories()
     except Exception as e:
-        logger.error(f"Status category migration failed: {e}")
+        logger.error(f"Status category migration failed: {type(e).__name__}")
     try:
         init_storage()
         logger.info("Storage initialized")
     except Exception as e:
-        logger.error(f"Storage init failed: {e}")
+        logger.error(f"Storage init failed: {type(e).__name__}")
 
 
 @app.on_event("shutdown")

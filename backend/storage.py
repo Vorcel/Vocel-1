@@ -2,6 +2,10 @@
 import os
 import uuid
 import logging
+import re
+from io import BytesIO
+from urllib.parse import quote
+from zipfile import BadZipFile, ZipFile
 
 import boto3
 from botocore.exceptions import ClientError
@@ -24,12 +28,46 @@ MIME_TYPES = {
     "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
     "gif": "image/gif", "webp": "image/webp", "pdf": "application/pdf",
     "json": "application/json", "csv": "text/csv", "txt": "text/plain",
+    "xml": "application/xml", "zip": "application/zip",
     "doc": "application/msword",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 
 MAX_SIZE = 10 * 1024 * 1024  # 10MB
+
+
+def validate_upload(filename, data):
+    name = filename or ""
+    ext = name.rpartition(".")[2].lower()
+    if (not data or len(data) > MAX_SIZE or len(name) > 255 or not name.rpartition(".")[0]
+            or re.search(r'[/\\\x00-\x1f\x7f"]', name) or ext not in MIME_TYPES):
+        raise HTTPException(400, "Confira o nome, formato e tamanho do arquivo (até 10 MB).")
+    signatures = {
+        "pdf": (b"%PDF-",), "png": (b"\x89PNG\r\n\x1a\n",),
+        "jpg": (b"\xff\xd8\xff",), "jpeg": (b"\xff\xd8\xff",),
+        "gif": (b"GIF87a", b"GIF89a"), "webp": (b"RIFF",),
+        "doc": (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
+    }
+    valid = ext not in signatures or data.startswith(signatures[ext])
+    if ext == "webp":
+        valid = valid and data[8:12] == b"WEBP"
+    if ext in {"zip", "docx", "xlsx"}:
+        try:
+            with ZipFile(BytesIO(data)) as archive:
+                required = {"docx": "word/document.xml", "xlsx": "xl/workbook.xml"}.get(ext)
+                valid = not required or (required in archive.NameToInfo and "[Content_Types].xml" in archive.NameToInfo)
+        except (BadZipFile, ValueError, UnicodeError):
+            valid = False
+    if not valid:
+        raise HTTPException(400, "Conteúdo incompatível com o formato do arquivo.")
+    return ext
+
+
+def disposition(filename, inline=False):
+    name = re.sub(r'[/\\\x00-\x1f\x7f"]', "_", filename or "arquivo")[:255]
+    kind = "inline" if inline else "attachment"
+    return f"{kind}; filename*=UTF-8''{quote(name, safe='')}"
 
 files_router = APIRouter(prefix="/api", tags=["files"])
 
@@ -56,7 +94,7 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
         )
         return {"path": path, "size": len(data)}
     except ClientError as e:
-        logger.error(f"R2 upload failed: {e}")
+        logger.error(f"R2 upload failed: {type(e).__name__}")
         raise
 
 
@@ -67,26 +105,22 @@ def get_object(path: str):
         content_type = obj.get("ContentType", "application/octet-stream")
         return data, content_type
     except ClientError as e:
-        logger.error(f"R2 download failed: {e}")
+        logger.error(f"R2 download failed: {type(e).__name__}")
         raise
 
 
 @files_router.post("/upload")
 async def upload(file: UploadFile = File(...), current=Depends(get_current_user)):
-    data = await file.read()
-
-    if len(data) > MAX_SIZE:
-        raise HTTPException(status_code=400, detail="Arquivo excede 10MB")
-
-    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "bin"
-    content_type = file.content_type or MIME_TYPES.get(ext, "application/octet-stream")
+    data = await file.read(MAX_SIZE + 1)
+    ext = validate_upload(file.filename, data)
+    content_type = MIME_TYPES[ext]
 
     path = f"{APP_NAME}/uploads/{current['id']}/{uuid.uuid4()}.{ext}"
 
     try:
         result = put_object(path, data, content_type)
     except Exception as e:
-        logger.error(f"Upload failed: {e}")
+        logger.error(f"Upload failed: {type(e).__name__}")
         raise HTTPException(status_code=500, detail="Falha no upload do arquivo")
 
     file_id = str(uuid.uuid4())
@@ -134,11 +168,13 @@ async def download(file_id: str, auth: str = Query(None), authorization: str = H
     try:
         data, content_type = get_object(record["storage_path"])
     except Exception as e:
-        logger.error(f"Download failed: {e}")
+        logger.error(f"Download failed: {type(e).__name__}")
         raise HTTPException(status_code=500, detail="Falha ao recuperar arquivo")
 
+    mime = record.get("content_type") or content_type
+    inline = mime in {"application/pdf", "image/jpeg", "image/png", "image/gif", "image/webp"}
     return Response(
         content=data,
-        media_type=record.get("content_type", content_type),
-        headers={"Content-Disposition": f'inline; filename="{record["original_filename"]}"'},
+        media_type=mime if mime in MIME_TYPES.values() else "application/octet-stream",
+        headers={"Content-Disposition": disposition(record["original_filename"], inline)},
     )

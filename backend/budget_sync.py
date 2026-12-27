@@ -494,7 +494,7 @@ async def _ws_session(ws: WebSocket, bid_id: str, remessa_id: Optional[str] = No
     except WebSocketDisconnect:
         pass
     except Exception as e:  # JSON inválido, conexão caída etc.
-        logger.debug(f"budget ws closed: {e}")
+        logger.debug(f"budget ws closed: {type(e).__name__}")
     finally:
         hub.leave(scope.room, ws)
 

@@ -32,7 +32,7 @@ from auth import get_current_user, principal_from_token
 from permissions import require
 from db import db, now_iso
 from routes import _owned_bid, ser, uid
-from storage import APP_NAME, MAX_SIZE, get_object, put_object
+from storage import APP_NAME, MAX_SIZE, disposition, get_object, put_object, validate_upload
 
 logger = logging.getLogger(__name__)
 
@@ -89,11 +89,8 @@ async def _read_docx_upload(file: UploadFile) -> bytes:
     filename = file.filename or ""
     if not filename.lower().endswith(".docx"):
         raise HTTPException(status_code=400, detail="Envie um arquivo Word (.docx)")
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="Arquivo vazio")
-    if len(data) > MAX_SIZE:
-        raise HTTPException(status_code=400, detail="Arquivo excede 10MB")
+    data = await file.read(MAX_SIZE + 1)
+    validate_upload(filename, data)
     return data
 
 
@@ -152,7 +149,7 @@ async def _sync_to_google(owner: str, prop: dict, data: bytes) -> dict:
         prop["google_sync_status"] = SYNC_FAILED
         prop["google_error"] = e.code
     except Exception:
-        logger.exception("Proposta: falha inesperada na sincronização com o Google")
+        logger.error("Proposta: falha inesperada na sincronização com o Google")
         prop["google_sync_status"] = SYNC_FAILED
         prop["google_error"] = "unexpected"
     return prop
@@ -182,7 +179,7 @@ async def _save_propostas(bid_id: str, owner: str, lista: list) -> dict:
     else:
         update["$unset"] = {"proposta": ""}
     await db.bids.update_one({"_id": ObjectId(bid_id), "owner_id": owner}, update)
-    return ser(await db.bids.find_one({"_id": ObjectId(bid_id)}))
+    return ser(await _require_bid(bid_id, owner))
 
 
 async def _save_proposta(bid_id: str, owner: str, bid: dict, prop: dict) -> dict:
@@ -219,7 +216,7 @@ async def create_proposta(bid_id: str, file: UploadFile = File(...), current=Dep
     try:
         stored = await _store_original(data, file.filename, owner)
     except Exception as e:
-        logger.error(f"Proposta: falha ao gravar no R2 (bid={bid_id}): {e}")
+        logger.error(f"Proposta: falha ao gravar no R2 (bid={bid_id}): {type(e).__name__}")
         raise HTTPException(status_code=500, detail="Falha ao salvar a proposta")
 
     prop = {
@@ -257,7 +254,7 @@ async def replace_proposta(
     try:
         stored = await _store_original(data, file.filename, owner)
     except Exception as e:
-        logger.error(f"Proposta: falha ao gravar substituição no R2 (bid={bid_id}): {e}")
+        logger.error(f"Proposta: falha ao gravar substituição no R2 (bid={bid_id}): {type(e).__name__}")
         raise HTTPException(status_code=500, detail="Falha ao salvar a proposta")
 
     prop = {
@@ -332,7 +329,7 @@ async def sync_proposta(bid_id: str, pid: Optional[str] = Query(None), current=D
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Proposta: falha ao ler o original no R2 para sincronizar (bid={bid_id}): {e}")
+        logger.error(f"Proposta: falha ao ler o original no R2 para sincronizar (bid={bid_id}): {type(e).__name__}")
         raise HTTPException(status_code=500, detail="Falha ao recuperar a proposta original")
 
     prop = await _sync_to_google(owner, dict(prop), data)
@@ -395,7 +392,7 @@ async def preview_proposta(
         content=data,
         media_type=PDF_MIME,
         headers={
-            "Content-Disposition": f'inline; filename="{_with_ext(prop.get("filename", "proposta"), "pdf")}"',
+            "Content-Disposition": disposition(_with_ext(prop.get("filename", "proposta"), "pdf"), inline=True),
             "Cache-Control": "no-store",  # sempre a versão atual, nunca uma cópia velha do navegador
         },
     )
@@ -427,7 +424,7 @@ async def download_proposta(
         return Response(
             content=data,
             media_type=PDF_MIME,
-            headers={"Content-Disposition": f'attachment; filename="{_with_ext(prop.get("filename", "proposta"), "pdf")}"'},
+            headers={"Content-Disposition": disposition(_with_ext(prop.get("filename", "proposta"), "pdf"), inline=False)},
         )
 
     data = None
@@ -443,12 +440,12 @@ async def download_proposta(
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Proposta: falha ao ler o original no R2 (bid={bid_id}): {e}")
+            logger.error(f"Proposta: falha ao ler o original no R2 (bid={bid_id}): {type(e).__name__}")
             raise HTTPException(status_code=500, detail="Falha ao recuperar a proposta")
 
     filename = _with_ext(prop.get("filename", "proposta"), "docx")
     return Response(
         content=data,
         media_type=DOCX_MIME,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": disposition(filename, inline=False)},
     )

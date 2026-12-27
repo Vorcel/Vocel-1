@@ -20,6 +20,8 @@ import os
 import re
 import time
 import logging
+import hashlib
+import uuid
 from collections import defaultdict, deque
 from typing import Optional
 from datetime import datetime, timezone, timedelta
@@ -82,6 +84,8 @@ def validate_password(value: str) -> str:
         raise HTTPException(status_code=400, detail=f"A senha deve ter pelo menos {MIN_PASSWORD} caracteres.")
     if len(value) > MAX_PASSWORD:
         raise HTTPException(status_code=400, detail=f"A senha deve ter no máximo {MAX_PASSWORD} caracteres.")
+    if len(value.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="A nova senha deve ter até 72 bytes em UTF-8.")
     return value
 
 
@@ -89,6 +93,7 @@ def create_access_token(user_id: str, email: Optional[str] = None, token_version
     payload = {
         "sub": user_id,
         "tv": int(token_version or 0),
+        "jti": uuid.uuid4().hex,
         "exp": datetime.now(timezone.utc) + timedelta(days=7),
         "type": "access",
     }
@@ -123,14 +128,25 @@ def public_user(user: dict) -> dict:
 _public_user = public_user
 
 
+def _access_claims(token: str) -> dict:
+    claims = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM],
+                        options={"require": ["exp", "sub", "type"]})
+    version = claims.get("tv", 0)
+    if (claims["type"] != "access" or not isinstance(claims["sub"], str)
+            or not ObjectId.is_valid(claims["sub"]) or type(version) is not int or version < 0):
+        raise jwt.InvalidTokenError()
+    # Compatibilidade com tokens emitidos antes do identificador por sessão.
+    if "jti" not in claims:
+        claims["jti"] = hashlib.sha256(token.encode()).hexdigest()
+    return claims
+
+
 def _decode(token: Optional[str]) -> Optional[dict]:
     if not token:
         return None
     try:
-        payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+        payload = _access_claims(token)
     except jwt.InvalidTokenError:
-        return None
-    if payload.get("type") != "access" or not payload.get("sub"):
         return None
     return payload
 
@@ -146,6 +162,8 @@ async def _principal(payload: dict) -> dict:
     if not user:
         raise HTTPException(status_code=401, detail="Usuário não encontrado")
     if int(user.get("token_version") or 0) != int(payload.get("tv") or 0):
+        raise HTTPException(status_code=401, detail="Sessão encerrada. Entre novamente.")
+    if await db.revoked_sessions.find_one({"_id": payload["jti"]}, {"_id": 1}):
         raise HTTPException(status_code=401, detail="Sessão encerrada. Entre novamente.")
     if user.get("active", True) is False:
         raise HTTPException(status_code=401, detail="Usuário inativo. Contate o administrador.")
@@ -205,22 +223,19 @@ async def get_current_user(request: HTTPConnection) -> dict:
     cached = getattr(request.state, "principal", None)
     if cached is not None:
         return cached
-    token = request.cookies.get("access_token")
-    if not token:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
+    auth_header = request.headers.get("Authorization", "")
+    token = auth_header[7:] if auth_header.startswith("Bearer ") else request.cookies.get("access_token")
     if not token:
         raise HTTPException(status_code=401, detail="Não autenticado")
     try:
-        payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+        payload = _access_claims(token)
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Sessão expirada")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Token inválido")
-    if payload.get("type") != "access" or not payload.get("sub"):
-        raise HTTPException(status_code=401, detail="Token inválido")
     principal = await _principal(payload)
+    request.state.session_id = payload["jti"]
+    request.state.session_exp = payload["exp"]
     request.state.principal = principal
     return principal
 
@@ -300,7 +315,7 @@ async def audit(current: dict, action: str, *, module: str = "usuarios", entity_
         await log_event(current, action, module=module, entity_type=entity_type, entity_id=entity_id,
                         entity_label=entity_label, changes=changes, origin="Vorcel", metadata=metadata)
     except Exception as e:  # auditoria nunca derruba a operação principal
-        logger.error(f"audit failed ({action}): {e}")
+        logger.error(f"audit failed ({action}): {type(e).__name__}")
 
 
 # ----------------- endpoints -----------------
@@ -333,7 +348,7 @@ async def login(body: LoginInput, request: Request):
         else verify_password(body.password, _DUMMY_HASH) and False
     if not user or not ok:
         _register_fail(ip, ident)
-        logger.info(f"login failed ip={ip}")
+        logger.info("Falha de autenticação")
         raise HTTPException(status_code=401, detail=INVALID)
 
     if user.get("active", True) is False:
@@ -387,28 +402,43 @@ async def update_profile(body: UpdateProfileInput, current=Depends(get_current_u
 @auth_router.post("/change-password")
 async def change_password(body: ChangePasswordInput, current=Depends(get_current_user)):
     user = await db.users.find_one({"_id": ObjectId(current["actor_id"])})
-    if not verify_password(body.current_password, user["password_hash"]):
+    if not user or not verify_password(body.current_password, user["password_hash"]):
         raise HTTPException(status_code=400, detail="Senha atual incorreta")
     validate_password(body.new_password)
-    await db.users.update_one(
-        {"_id": user["_id"]},
-        {"$set": {"password_hash": hash_password(body.new_password), "updated_at": now_iso()}},
+    updated = await db.users.find_one_and_update(
+        {"_id": user["_id"], "password_hash": user["password_hash"]},
+        {"$set": {"password_hash": hash_password(body.new_password), "updated_at": now_iso()},
+         "$inc": {"token_version": 1}},
+        return_document=True,
     )
+    if not updated:
+        raise HTTPException(status_code=409, detail="Sessão alterada. Entre novamente.")
+    token = create_access_token(current["actor_id"], updated.get("email"), updated["token_version"])
     if not current["is_owner"]:
         await audit(current, "senha_alterada_pelo_usuario", entity_id=current["actor_id"],
                     entity_label=current["actor_name"])
-    return {"message": "Senha alterada com sucesso"}
+    return {"message": "Senha alterada com sucesso", "token": token}
 
 
 @auth_router.post("/logout")
-async def logout(current=Depends(get_current_user)):
+async def logout(request: Request, current=Depends(get_current_user)):
+    await db.revoked_sessions.update_one(
+        {"_id": request.state.session_id},
+        {"$set": {"expires_at": datetime.fromtimestamp(request.state.session_exp, timezone.utc)}},
+        upsert=True,
+    )
     return {"message": "Logout efetuado"}
 
 
 async def seed_admin():
-    admin_email = os.environ.get("ADMIN_EMAIL", "admin@licita.com").lower()
-    admin_password = os.environ.get("ADMIN_PASSWORD", "admin123")
-    existing = await db.users.find_one({"email": admin_email})
+    if os.getenv("BOOTSTRAP_ADMIN") != "1":
+        return
+    admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
+    admin_password = os.getenv("ADMIN_PASSWORD", "")
+    if not admin_email or "@" not in admin_email or len(admin_password.strip()) < 16 or len(admin_password.encode()) > 72:
+        raise RuntimeError("Configure ADMIN_EMAIL e ADMIN_PASSWORD para a criação inicial.")
+    # A inicialização só cria a primeira conta em uma coleção vazia.
+    existing = await db.users.find_one({}, {"_id": 1})
     if existing is None:
         await db.users.insert_one({
             "name": "Administrador",
@@ -420,16 +450,12 @@ async def seed_admin():
             "avatar_url": "",
             "created_at": now_iso(),
         })
-    elif not verify_password(admin_password, existing["password_hash"]):
-        await db.users.update_one(
-            {"email": admin_email},
-            {"$set": {"password_hash": hash_password(admin_password)}},
-        )
 
 
 async def create_user_indexes():
     """Índices de usuários. O índice único de e-mail passa a ser PARCIAL (só quando
     o e-mail existe), porque usuário interno não tem e-mail. Não mexe em dados."""
+    await db.revoked_sessions.create_index("expires_at", expireAfterSeconds=0)
     info = await db.users.index_information()
     email_idx = info.get("email_1")
     if email_idx and "partialFilterExpression" not in email_idx:

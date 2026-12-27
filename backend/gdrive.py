@@ -394,7 +394,7 @@ async def callback(code: str = Query(None), state: str = Query(None), error: str
         logger.warning(f"Google callback falhou: {e.code}")
         return RedirectResponse(f"{destino}?google=erro&motivo={e.code}")
     except Exception:
-        logger.exception("Google callback: falha inesperada")
+        logger.error("Google callback: falha inesperada")
         return RedirectResponse(f"{destino}?google=erro&motivo=falha_inesperada")
 
     return RedirectResponse(f"{destino}?google=ok")

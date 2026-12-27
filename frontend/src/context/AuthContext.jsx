@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import api from "@/lib/api";
 import { makeCan } from "@/lib/permissions";
+import { toast } from "sonner";
 
 const AuthContext = createContext(null);
 
@@ -17,9 +18,10 @@ export function AuthProvider({ children }) {
     }
     api
       .get("/auth/me")
-      .then((res) => setUser(res.data))
-      .catch(() => {
-        localStorage.removeItem("token");
+      .then((res) => { if (token === localStorage.getItem("token")) setUser(res.data); })
+      .catch((err) => {
+        if (token !== localStorage.getItem("token")) return;
+        if (err.response?.status === 401) localStorage.removeItem("token");
         setUser(false);
       })
       .finally(() => setReady(true));
@@ -34,10 +36,19 @@ export function AuthProvider({ children }) {
     if (now - lastRefresh.current < 3000) return;
     lastRefresh.current = now;
     try {
+      const token = localStorage.getItem("token");
       const { data } = await api.get("/auth/me");
-      setUser(data);
+      if (token && token === localStorage.getItem("token")) setUser(data);
     } catch { /* 401 já é tratado pelo interceptor */ }
   }, []);
+  useEffect(() => {
+    const onSession = (event) => {
+      if (event.key === "token" || event.key === null) window.location.reload();
+    };
+    window.addEventListener("storage", onSession);
+    return () => window.removeEventListener("storage", onSession);
+  }, []);
+
   useEffect(() => {
     const onForbidden = () => refreshMe();
     window.addEventListener("vorcel:forbidden", onForbidden);
@@ -53,8 +64,15 @@ export function AuthProvider({ children }) {
   };
 
   const logout = async () => {
+    const token = localStorage.getItem("token");
     localStorage.removeItem("token");
     setUser(false);
+    if (!token) return;
+    try {
+      await api.post("/auth/logout", null, { headers: { Authorization: `Bearer ${token}` }, timeout: 8000 });
+    } catch (err) {
+      if (err.response?.status !== 401) toast.warning("Saída local concluída. Não foi possível confirmar a revogação no servidor.");
+    }
   };
 
   // O perfil salvo (PUT /auth/profile) não traz permissões: mescla com o atual.

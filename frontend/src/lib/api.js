@@ -7,7 +7,10 @@ const api = axios.create({ baseURL: API });
 
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem("token");
-  if (token) config.headers.Authorization = `Bearer ${token}`;
+  const base = new URL(API, window.location.origin);
+  const target = new URL(api.getUri(config), window.location.origin);
+  if (target.origin !== base.origin) throw new Error("Destino externo à API do Vorcel.");
+  if (token && !config.headers.Authorization) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 
@@ -17,7 +20,8 @@ let lastForbiddenToast = 0;
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401 && !window.location.pathname.includes("/login")) {
+    const current = localStorage.getItem("token");
+    if (err.response?.status === 401 && current && err.config?.headers?.Authorization === `Bearer ${current}` && !window.location.pathname.includes("/login")) {
       localStorage.removeItem("token");
       window.location.href = "/login";
     }
