@@ -10,7 +10,7 @@ const toDate = (s) => (s ? new Date(s + "T00:00:00") : undefined);
 const toStr = (d) => (d ? format(d, "yyyy-MM-dd") : "");
 
 // Date RANGE picker. value = { from: 'YYYY-MM-DD'|'', to: 'YYYY-MM-DD'|'' }
-export const DateRangePicker = ({ value, onChange, testid = "date-range", className }) => {
+export const DateRangePicker = ({ value, onChange, testid = "date-range", className, months = 2 }) => {
   const [open, setOpen] = useState(false);
   const from = value?.from ? toDate(value.from) : undefined;
   const to = value?.to ? toDate(value.to) : undefined;
@@ -53,7 +53,7 @@ export const DateRangePicker = ({ value, onChange, testid = "date-range", classN
           mode="range"
           selected={{ from, to }}
           onSelect={handleSelect}
-          numberOfMonths={2}
+          numberOfMonths={months}
           locale={ptBR}
           defaultMonth={from}
         />

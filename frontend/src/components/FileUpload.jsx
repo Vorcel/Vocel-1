@@ -10,7 +10,7 @@ import { cn, formatBytes } from "@/lib/utils";
 // quem chama decide quando gravar (usado na proposta, onde o usuário confere
 // nome/tamanho e pode trocar o arquivo antes de salvar). Nesse modo `value` é o
 // próprio File. Sem a prop, o comportamento continua exatamente o mesmo de antes.
-export const FileUpload = ({ value, onUploaded, onRemove, accept = ".pdf", maxMb = 10, testid = "file-upload", compact = false, invalid = false, deferred = false, onSelect }) => {
+export const FileUpload = ({ value, onUploaded, onRemove, accept = ".pdf", maxMb = 10, testid = "file-upload", compact = false, invalid = false, deferred = false, onSelect, onPreview }) => {
   const inputRef = useRef(null);
   const [drag, setDrag] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -76,12 +76,13 @@ export const FileUpload = ({ value, onUploaded, onRemove, accept = ".pdf", maxMb
   }
 
   if (value) {
+    const filename = <><FileText size={18} className="shrink-0 text-brand" /><span className="truncate">{value.filename}</span></>;
+    const linkClass = "flex min-w-0 items-center gap-2 truncate text-sm text-foreground hover:underline";
     return (
       <div className="flex items-center justify-between rounded-lg border border-border bg-accent/50 px-3 py-2.5" data-testid={`${testid}-file`}>
-        <a href={fileUrl(value.id)} target="_blank" rel="noreferrer" className="flex items-center gap-2 truncate text-sm text-foreground hover:underline">
-          <FileText size={18} className="shrink-0 text-brand" />
-          <span className="truncate">{value.filename}</span>
-        </a>
+        {onPreview
+          ? <button type="button" onClick={() => onPreview(value)} data-testid={`${testid}-preview`} className={linkClass}>{filename}</button>
+          : <a href={fileUrl(value.id)} target="_blank" rel="noreferrer" className={linkClass}>{filename}</a>}
         {onRemove && (
           <button type="button" onClick={onRemove} data-testid={`${testid}-remove`} className="text-muted-foreground hover:text-alert">
             <X size={16} />

@@ -23,6 +23,8 @@ from fin_recebiveis import rec_router
 from fin_dre import dre_router
 from fin_contatos import contacts_router, create_contact_indexes
 from tasks import tasks_router, create_task_indexes, migrate_task_responsibles
+from triagem import router as triagem_router
+from triagem_service import create_triagem_indexes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -37,7 +39,7 @@ app = FastAPI(title="Sistema de Licitações")
 _AUTHZ = [Depends(enforce)]
 for _router in (auth_router, users_router, files_router, core_router, propostas_router, gdrive_router,
                 analytics_router, budget_router, remessas_router, empenho_router, fin_router, dre_router, rec_router,
-                contacts_router, tasks_router):
+                contacts_router, tasks_router, triagem_router):
     app.include_router(_router, dependencies=_AUTHZ)
 
 configure_http(app)
@@ -168,6 +170,7 @@ async def startup():
         await create_fin_indexes()
         await create_contact_indexes()
         await create_task_indexes()
+        await create_triagem_indexes()
     except Exception as e:
         logger.warning(f"Financeiro index creation: {type(e).__name__}")
     await seed_admin()

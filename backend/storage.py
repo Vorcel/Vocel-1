@@ -13,7 +13,7 @@ from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, Respons
 
 from db import db, now_iso
 from auth import get_current_user
-from permissions import file_permission
+from permissions import file_permission, require
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +155,8 @@ async def download(file_id: str, current=Depends(get_current_user)):
 
     # Permissão herdada do lugar onde o arquivo está anexado (edital, proposta, execução).
     await file_permission(current, file_id)
+    if record.get("kind") == "triagem_reference":
+        require(current, "licitacoes.docs.view")
 
     try:
         data, content_type = get_object(record["storage_path"])

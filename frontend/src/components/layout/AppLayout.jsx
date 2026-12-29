@@ -6,7 +6,7 @@ export const AppLayout = () => {
   return (
     <div className="min-h-screen bg-background">
       <Sidebar />
-      <div className="pl-16 transition-all duration-300">
+      <div className="vorcel-app-content pl-16 transition-all duration-300">
         <ErrorBoundary>
           <Outlet />
         </ErrorBoundary>

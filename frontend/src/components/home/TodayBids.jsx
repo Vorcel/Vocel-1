@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ChevronDown, ChevronLeft, ChevronRight, Clock, Gavel, Landmark, Layers } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Clock, Gavel, Layers } from "lucide-react";
 import { useData } from "@/context/DataContext";
-import { fileUrl } from "@/lib/api";
+import { PortalLogo } from "@/components/bids/PortalLogo";
 import { cn } from "@/lib/utils";
 
 // Cards "Licitações do Dia" (REF1): interior claro, borda fina em gradiente ao
@@ -40,32 +40,6 @@ const fmtDate = (s, short) => {
   const [y, m, d] = s.split("-");
   return short ? `${d}/${m}` : `${d}/${m}/${y}`;
 };
-
-function PortalLogo({ portal, item, size, color }) {
-  const [broken, setBroken] = useState(false);
-  const src = item?.logo && !broken ? fileUrl(item.logo) : null;
-  useEffect(() => setBroken(false), [item?.logo]);
-  return (
-    <div
-      className="flex shrink-0 flex-col items-center justify-center overflow-hidden rounded-xl bg-white shadow-[0_2px_8px_-2px_rgba(15,23,42,0.18)] ring-1 ring-black/5"
-      style={{ width: size, height: size }}
-      title={portal}
-    >
-      {src ? (
-        <img src={src} alt={portal || "Portal"} onError={() => setBroken(true)}
-          className="h-full w-full object-contain p-1.5" draggable={false} />
-      ) : (
-        // Sem logo (ou imagem indisponível): ícone genérico + nome curto do portal.
-        <>
-          <Landmark size={Math.round(size * 0.42)} style={{ color }} aria-hidden />
-          {size >= 48 && portal && (
-            <span className="mt-0.5 w-full truncate px-1 text-center text-[8.5px] font-semibold leading-tight text-slate-500">{portal}</span>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
 
 function BidCard({ bid, index, layout, portalItem }) {
   const navigate = useNavigate();

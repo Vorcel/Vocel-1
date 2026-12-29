@@ -29,6 +29,7 @@ export const FIN_SETTINGS_PERMS = {
 // Rotas → permissão (qualquer uma das chaves libera). Rotas fora daqui: qualquer membro.
 export const ROUTE_PERMS = [
   { path: "/", perms: ["licitacoes.view"] },
+  { path: "/triagem", perms: ["triagem.view"] },
   { path: "/licitacoes", perms: ["licitacoes.view"] },
   { path: "/execucao", perms: ["execution.view"] },
   { path: "/analises", perms: ["analytics.view"] },

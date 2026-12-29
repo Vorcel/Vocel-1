@@ -9,6 +9,7 @@ import { RequirePerm } from "@/components/layout/RequirePerm";
 import { FIN_SETTINGS_PERMS, hasAnyFinance } from "@/lib/permissions";
 import Login from "@/pages/Login";
 import Dashboard from "@/pages/Dashboard";
+import Triagem from "@/pages/Triagem";
 import AllBids from "@/pages/AllBids";
 import Execution from "@/pages/Execution";
 import Analytics from "@/pages/Analytics";
@@ -51,6 +52,7 @@ function App() {
               <Route element={<AppLayout />}>
                 {/* Permissões (UX): a tela some/nega; o backend é quem bloqueia de fato. */}
                 <Route path="/" element={<RequirePerm any={["licitacoes.view"]}><Dashboard /></RequirePerm>} />
+                <Route path="/triagem" element={<RequirePerm any={["triagem.view"]}><Triagem /></RequirePerm>} />
                 <Route path="/licitacoes" element={<RequirePerm any={["licitacoes.view"]}><AllBids /></RequirePerm>} />
                 <Route path="/execucao" element={<RequirePerm any={["execution.view"]}><Execution /></RequirePerm>} />
                 <Route path="/analises" element={<RequirePerm any={["analytics.view"]}><Analytics /></RequirePerm>} />

@@ -7,6 +7,7 @@ import re
 import unicodedata
 from datetime import datetime, timezone
 from typing import Optional, List, Any
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File
@@ -99,6 +100,9 @@ def _normalize_list(items, kind=None):
         # `ativo` vale para qualquer lista: item inativo continua existindo
         # (histórico preservado), só deixa de ser oferecido em novas seleções.
         item["ativo"] = bool(it.get("ativo", True)) if isinstance(it, dict) else True
+        if kind in {"portais", "modalidades"}:
+            stored_id = it.get("id") if isinstance(it, dict) else None
+            item["id"] = stored_id or str(uuid5(NAMESPACE_URL, f"vorcel:{kind}:{item['nome']}"))
         # Logo do portal (id do arquivo no R2) — exibido nos cards "Licitações do Dia".
         if kind == "portais" and isinstance(it, dict) and it.get("logo"):
             item["logo"] = str(it["logo"])
@@ -238,6 +242,8 @@ async def add_list_item(list_type: str, body: ListItemInput, current=Depends(get
     nome = body.nome.strip()
     if nome and not any(i["nome"].lower() == nome.lower() for i in items):
         novo = {"nome": nome, "cor": body.cor, "ativo": True if body.ativo is None else bool(body.ativo)}
+        if list_type in {"portais", "modalidades"}:
+            novo["id"] = str(uuid4())
         if list_type == "portais" and body.logo:
             novo["logo"] = await _portal_logo_ok(owner, body.logo)
         if list_type == "statuses":
@@ -405,6 +411,12 @@ async def list_bids(current=Depends(get_current_user)):
 
 @api.post("/bids")
 async def create_bid(body: BidInput, current=Depends(get_current_user)):
+    created = await save_new_bid(body, current)
+    await audit_bid_creation(current, created)
+    return ser(created)
+
+
+async def save_new_bid(body: BidInput, current: dict, *, session=None, source=None):
     doc = body.model_dump()
     # "Adicionar licitação ganha" já nasce Adjudicada: exige o valor do empenho.
     empenho = await _required_empenho(None, uid(current), None, doc.get("status"), doc.pop("empenho", None))
@@ -412,14 +424,18 @@ async def create_bid(body: BidInput, current=Depends(get_current_user)):
     doc["owner_id"] = uid(current)
     doc["created_at"] = now_iso()
     doc.update(_actor_stamp(current, "created"))
-    res = await db.bids.insert_one(doc)
-    created = await db.bids.find_one({"_id": res.inserted_id})
-    await _sync_execution(created)
+    if source:
+        doc.update(source)
+    await db.bids.insert_one(doc, session=session)
+    await _sync_execution(doc, session=session)
     if empenho is not None:
-        await set_initial(current, created, empenho)
+        await set_initial(current, doc, empenho, session=session)
+    return doc
+
+
+async def audit_bid_creation(current: dict, created: dict):
     await audit(current, "licitacao_criada", module="licitacoes", entity_type="licitacao",
-                entity_id=str(res.inserted_id), entity_label=_bid_label(created))
-    return ser(created)
+                entity_id=str(created["_id"]), entity_label=_bid_label(created))
 
 
 @api.get("/bids/{bid_id}")
@@ -668,21 +684,21 @@ class BudgetInput(BaseModel):
 
 
 # =================== EXECUTION / POST-SALE (Tela 4) ===================
-async def _ensure_execution(bid: dict):
+async def _ensure_execution(bid: dict, *, session=None):
     """Create an execution record when a bid becomes Adjudicado (idempotent).
     Herda o owner_id do bid, mantendo o isolamento por usuário."""
     bid_id = str(bid["_id"])
     owner = bid.get("owner_id")
-    existing = await db.executions.find_one({"bid_id": bid_id})
+    existing = await db.executions.find_one({"bid_id": bid_id}, session=session)
     if existing:
         return existing
     # Execução com remessas guardada ao sair de "Adjudicado" (ver _sync_execution):
     # volta exatamente como estava — remessas, timelines e documentos.
-    arquivada = await db.executions_archive.find_one({"bid_id": bid_id, "owner_id": owner})
+    arquivada = await db.executions_archive.find_one({"bid_id": bid_id, "owner_id": owner}, session=session)
     if arquivada:
         arquivada.pop("archived_at", None)
-        await db.executions.insert_one(arquivada)
-        await db.executions_archive.delete_one({"_id": arquivada["_id"]})
+        await db.executions.insert_one(arquivada, session=session)
+        await db.executions_archive.delete_one({"_id": arquivada["_id"]}, session=session)
         return arquivada
     doc = {
         "bid_id": bid_id,
@@ -705,11 +721,11 @@ async def _ensure_execution(bid: dict):
         "atestado": ATESTADO_DEFAULT,
         "created_at": now_iso(),
     }
-    await db.executions.insert_one(doc)
+    await db.executions.insert_one(doc, session=session)
     return doc
 
 
-async def _sync_execution(bid: dict):
+async def _sync_execution(bid: dict, *, session=None):
     """Mantém a página de Execução/Pós-vendas em sincronia com o status da licitação.
     - Status "Adjudicado": garante a execução correspondente (idempotente) e
       SINCRONIZA os campos espelhados da licitação (portal/objeto/modalidade/órgão/termo).
@@ -724,7 +740,7 @@ async def _sync_execution(bid: dict):
     bid_id = str(bid["_id"])
     owner = bid.get("owner_id")
     if bid.get("status") == "Adjudicado":
-        await _ensure_execution(bid)
+        await _ensure_execution(bid, session=session)
         # A licitação é a fonte de verdade destes campos: mantê-los espelhados
         # evita inconsistência entre a licitação e a execução vinculada.
         await db.executions.update_one(
@@ -736,16 +752,17 @@ async def _sync_execution(bid: dict):
                 "orgao": bid.get("orgao", ""),
                 "termo_referencia": bid.get("termo_referencia"),
             }},
+            session=session,
         )
     else:
         # Execução COM remessas não pode simplesmente sumir (cada remessa tem timeline,
         # documentos e orçamento próprios): é guardada e volta se a licitação for
         # adjudicada de novo. Sem remessas, o comportamento continua o de sempre.
-        ex = await db.executions.find_one({"bid_id": bid_id, "owner_id": owner})
+        ex = await db.executions.find_one({"bid_id": bid_id, "owner_id": owner}, session=session)
         if ex and ex.get("remessas"):
             await db.executions_archive.replace_one(
-                {"_id": ex["_id"]}, {**ex, "archived_at": now_iso()}, upsert=True)
-        await db.executions.delete_one({"bid_id": bid_id, "owner_id": owner})
+                {"_id": ex["_id"]}, {**ex, "archived_at": now_iso()}, upsert=True, session=session)
+        await db.executions.delete_one({"bid_id": bid_id, "owner_id": owner}, session=session)
 
 
 async def _budget_totals(bid_id: str, owner: str) -> dict:

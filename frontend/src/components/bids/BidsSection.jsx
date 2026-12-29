@@ -18,7 +18,7 @@ const EMPTY_FILTERS = {
   portal: "", itens: "", modalidade: "", status: [], proposta: "all", favoritos: false,
 };
 
-export const BidsSection = () => {
+export const BidsSection = ({ bidId } = {}) => {
   const { bids, deleteBid } = useData();
   const { can } = useAuth();
   const [filters, setFilters] = useState(EMPTY_FILTERS);
@@ -47,6 +47,7 @@ export const BidsSection = () => {
 
   const filtered = useMemo(() => {
     return bids.filter((b) => {
+      if (bidId && b.id !== bidId) return false;
       if (hiddenIds.includes(b.id)) return false;
       if (filters.objeto && !b.objeto?.toLowerCase().includes(filters.objeto.toLowerCase())) return false;
       // Pregão/UASG: só os dígitos dos dois lados (lib/search.js); Descrição segue textual.
@@ -70,7 +71,7 @@ export const BidsSection = () => {
       if (filters.itens && !(b.itens_list || []).includes(filters.itens.trim())) return false;
       return true;
     });
-  }, [bids, filters, hiddenIds]);
+  }, [bids, filters, hiddenIds, bidId]);
 
   const openNew = () => { setEditing(null); setModalOpen(true); };
   const openEdit = (bid) => { setEditing(bid); setModalOpen(true); };

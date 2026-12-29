@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import TriagemSettings from "@/components/triagem/TriagemSettings";
 import { User, Building2, Palette, Calculator, ListChecks, Plug, Save, Moon, Sun, Users, UserCheck, Loader2 } from "lucide-react";
 import { Header } from "@/components/layout/Header";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -189,6 +190,7 @@ const TABS = [
   { id: "orcamento", label: "Padrões de Orçamento", icon: Calculator, perm: "config.preferences.edit" },
   { id: "integracoes", label: "Integrações", icon: Plug, perm: "config.google.manage" },
   { id: "listas", label: "Listas e Parâmetros", icon: ListChecks, perm: "config.lists.edit" },
+  { id: "triagem", label: "Triagem", icon: ListChecks, perm: "triagem.configure" },
   // Cadastro auxiliar das Tarefas — independente de Usuários (não faz login).
   { id: "responsaveis", label: "Responsáveis", icon: UserCheck, perm: "task_responsibles.view" },
   { id: "usuarios", label: "Usuários", icon: Users, ownerOnly: true },
@@ -253,6 +255,7 @@ export default function Settings() {
             </TabsContent>
           )}
           {can("task_responsibles.view") && <TabsContent value="responsaveis"><ResponsiblesTab /></TabsContent>}
+          {can("triagem.configure") && <TabsContent value="triagem"><TriagemSettings /></TabsContent>}
           {isOwner && <TabsContent value="usuarios"><UsersTab /></TabsContent>}
         </Tabs>
       </main>

@@ -114,7 +114,7 @@ export const BidsTable = ({ bids, onEdit, onDelete, onProposta }) => {
         <thead>
           <tr className="border-b border-border bg-muted/50">
             {COLS.map((col, i) => (
-              <th key={col.label} data-testid={col.key ? `bid-th-${col.key}` : undefined} className="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <th key={col.label} data-testid={col.key ? `bid-th-${col.key}` : undefined} className="px-3 py-3 text-left text-[13px] font-semibold text-foreground">
                 <span className="inline-flex select-none items-center">
                   {col.label}
                   {col.key && <SortArrows active={sort.key === col.key} dir={sort.dir} onClick={() => toggleSort(col.key)} />}
@@ -140,7 +140,7 @@ export const BidsTable = ({ bids, onEdit, onDelete, onProposta }) => {
                 {/* 1. Data / Hora */}
                 <td className="whitespace-nowrap px-3 py-3">
                   <div className="font-medium text-foreground">{fmtDate(b.data_disputa)}</div>
-                  <div className="font-mono-num text-xs text-muted-foreground">{b.hora || "--:--"}</div>
+                  <div className="font-mono-num text-xs text-foreground">{b.hora || "--:--"}</div>
                 </td>
                 {/* 2. Favorito */}
                 <td className="px-3 py-3">

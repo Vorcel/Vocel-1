@@ -139,7 +139,7 @@ async def audit_empenho(current: dict, kind: str, *, bid_id: str, label: str, be
                 metadata=meta)
 
 
-async def write_unit(owner: str, bid_id: str, remessa_id: Optional[str], fields: dict) -> bool:
+async def write_unit(owner: str, bid_id: str, remessa_id: Optional[str], fields: dict, *, session=None) -> bool:
     """Grava os campos do empenho na execução ou numa remessa (posicional)."""
     fields = dict(fields)
     hist = fields.pop("_hist", None)
@@ -148,27 +148,28 @@ async def write_unit(owner: str, bid_id: str, remessa_id: Optional[str], fields:
         if hist:
             upd["$push"] = {"remessas.$[r].empenho_historico": hist}
         res = await db.executions.update_one({"bid_id": bid_id, "owner_id": owner, "remessas.id": remessa_id}, upd,
-                                             array_filters=[{"r.id": remessa_id}])
+                                             array_filters=[{"r.id": remessa_id}], session=session)
     else:
         upd = {"$set": fields}
         if hist:
             upd["$push"] = {"empenho_historico": hist}
-        res = await db.executions.update_one({"bid_id": bid_id, "owner_id": owner}, upd)
+        res = await db.executions.update_one({"bid_id": bid_id, "owner_id": owner}, upd, session=session)
     return bool(res.matched_count)
 
 
-async def set_initial(current: dict, bid: dict, cents: int) -> None:
+async def set_initial(current: dict, bid: dict, cents: int, *, session=None) -> None:
     """Primeira confirmação (envio para Adjudicado): grava o empenho na execução
     recém-criada/restaurada. Chamado DEPOIS de _sync_execution."""
     bid_id = str(bid["_id"])
     owner = bid.get("owner_id")
-    ex = await db.executions.find_one({"bid_id": bid_id, "owner_id": owner})
+    ex = await db.executions.find_one({"bid_id": bid_id, "owner_id": owner}, session=session)
     if not ex:
         return
     fields = empenho_set(current, ex, cents, "adjudicacao", confirmar=False, acao="informado")
-    await write_unit(owner, bid_id, None, fields)
-    await audit_empenho(current, "informado", bid_id=bid_id, label=ex.get("objeto") or "Execução",
-                        before=ex.get("empenho_cents"), after=cents, origem="adjudicacao", etapa=ex.get("status_atual"))
+    await write_unit(owner, bid_id, None, fields, session=session)
+    if session is None:
+        await audit_empenho(current, "informado", bid_id=bid_id, label=ex.get("objeto") or "Execução",
+                            before=ex.get("empenho_cents"), after=cents, origem="adjudicacao", etapa=ex.get("status_atual"))
 
 
 async def suggestion(owner: str, bid_id: str) -> dict:

@@ -9,7 +9,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { fileUrl } from "@/lib/api";
 
-export const Header = ({ title, subtitle, leftContent, centerContent }) => {
+export const Header = ({ title, subtitle, leftContent, centerContent, rightContent }) => {
   const { user, logout, can } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
@@ -41,6 +41,7 @@ export const Header = ({ title, subtitle, leftContent, centerContent }) => {
       )}
 
       <div className="flex flex-1 shrink-0 items-center justify-end gap-2">
+        {rightContent && <div className="flex shrink-0 items-center gap-1 sm:gap-2">{rightContent}</div>}
         {can("rascunho.use") && (
           <button
             data-testid="header-draft"

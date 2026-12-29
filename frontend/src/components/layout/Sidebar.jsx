@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
-import { Home, ClipboardList, Truck, BarChart3, ListChecks, Settings, Pin, PinOff } from "lucide-react";
+import { Home, ClipboardList, Columns3, Truck, BarChart3, ListChecks, Settings, Pin, PinOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { VorcelMark } from "@/components/layout/VorcelMark";
 import { useAuth } from "@/context/AuthContext";
 
 const ITEMS = [
   { to: "/", icon: Home, label: "Página inicial", testid: "nav-home", end: true, perms: ["licitacoes.view"] },
+  { to: "/triagem", icon: Columns3, label: "Triagem", testid: "nav-triagem", perms: ["triagem.view"] },
   { to: "/licitacoes", icon: ClipboardList, label: "Todas as licitações", testid: "nav-bids", perms: ["licitacoes.view"] },
   { to: "/execucao", icon: Truck, label: "Execução / Pós-Venda", testid: "nav-execution", perms: ["execution.view"] },
   { to: "/analises", icon: BarChart3, label: "Análises", testid: "nav-analytics", perms: ["analytics.view"] },
@@ -22,7 +23,7 @@ const LICITACOES_THEME = {
   title: "text-foreground",
   subtitle: "text-muted-foreground",
   active: "bg-[#E8F2FF] text-[#1478F2] dark:bg-brand/20 dark:text-brand",
-  idle: "text-[#344B7A] hover:bg-[#EFF6FD] hover:text-[#0B2E66] dark:text-muted-foreground dark:hover:bg-accent dark:hover:text-foreground",
+  idle: "text-foreground hover:bg-[#EFF6FD] hover:text-[#0B2E66] dark:hover:bg-accent dark:hover:text-foreground",
   indicator: "bg-[#1E88FF]",
 };
 
@@ -78,6 +79,7 @@ export const Sidebar = ({ items = ITEMS, brand, theme = LICITACOES_THEME, testid
   return (
     <aside
       data-testid={testid}
+      data-expanded={expanded}
       onMouseEnter={cancelClose}
       onMouseLeave={scheduleClose}
       className={cn(
